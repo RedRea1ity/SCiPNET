@@ -87,6 +87,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewFeature
+import androidx.webkit.WebSettingsCompat
+import com.scponlinedb.android.BuildConfig
 import com.scponlinedb.android.data.model.ActiveRenderMode
 import com.scponlinedb.android.data.model.AppSettings
 import com.scponlinedb.android.data.model.BranchRegistry
@@ -570,6 +573,16 @@ private fun ReaderWebViewHost(
                     this.settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     this.settings.userAgentString = ScpApiClient.USER_AGENT
                     this.settings.mediaPlaybackRequiresUserGesture = false
+                    // 关闭 WebView 自带的算法压暗：深色适配由注入层按背景亮度统一处理，
+                    // 否则 Android 13+ 会二次反色，复杂主题的配色会彻底走形。
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                        WebSettingsCompat.setAlgorithmicDarkeningAllowed(this.settings, false)
+                    } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+                        WebSettingsCompat.setForceDark(this.settings, WebSettingsCompat.FORCE_DARK_OFF)
+                    }
+                }
+                if (BuildConfig.DEBUG) {
+                    WebView.setWebContentsDebuggingEnabled(true)
                 }
 
                 addJavascriptInterface(
