@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+ 系统启动层深空黑背景：无缝衔接 BootSplashOverlay 深色开机动画与柔和淡出 -->
+    <style name="Theme.SCPOnlineDatabase" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#030409</item>
+        <item name="android:windowSplashScreenBackground">#030409</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#030409</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
