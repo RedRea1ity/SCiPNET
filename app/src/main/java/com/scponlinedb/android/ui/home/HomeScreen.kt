@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -26,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Language
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +50,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -62,7 +66,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.scponlinedb.android.data.model.SiteRegistry
+import com.scponlinedb.android.data.model.WikidotAuthState
 import com.scponlinedb.android.ui.components.DossierItemRow
 import com.scponlinedb.android.ui.components.DossierMessageBox
 import com.scponlinedb.android.ui.components.ScpEmblem
@@ -85,6 +92,7 @@ fun HomeScreen(
     val activeSite = SiteRegistry.get(settings.activeSite)
     var showSitePicker by remember { mutableStateOf(false) }
     var showTagCenter by remember { mutableStateOf(false) }
+    var showAccountDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(pendingTagFilter) {
         if (pendingTagFilter != null) {
@@ -116,50 +124,43 @@ fun HomeScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     ScpEmblem(size = 32.dp)
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "SCiPNET // RAISA",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
-                            color = palette.inkPrimary
+                            color = palette.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "FOUNDATION ARCHIVE TERMINAL · 基金会档案终端",
+                            text = "ARCHIVE · 基金会档案终端",
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.crimson
+                            color = palette.crimson,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(palette.bgApp)
-                        .border(1.dp, palette.border, RoundedCornerShape(4.dp))
-                        .clickable(onClick = onOpenWikidotLogin)
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (authState.loggedIn) palette.statusGreen else palette.inkMuted)
-                    )
-                    Text(
-                        text = if (authState.loggedIn) authState.username.orEmpty() else "登录",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.inkPrimary
-                    )
-                }
+                WikidotHeaderStatusButton(
+                    authState = authState,
+                    onClick = {
+                        if (authState.loggedIn) {
+                            showAccountDialog = true
+                        } else {
+                            onOpenWikidotLogin()
+                        }
+                    }
+                )
             }
             HorizontalDivider(color = palette.border)
         }
@@ -976,6 +977,195 @@ fun HomeScreen(
             }
         }
     }
+
+    if (showAccountDialog) {
+        WikidotAccountDialog(
+            authState = authState,
+            onDismiss = { showAccountDialog = false },
+            onRefresh = { viewModel.refreshAuthStatus() },
+            onSwitchAccount = {
+                showAccountDialog = false
+                onOpenWikidotLogin()
+            },
+            onLogout = {
+                showAccountDialog = false
+                viewModel.logoutWikidot()
+            }
+        )
+    }
+}
+
+@Composable
+private fun WikidotHeaderStatusButton(
+    authState: WikidotAuthState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalScpPalette.current
+    val displayName = authState.username?.trim().orEmpty().ifBlank { "已登录" }
+    val label = when {
+        authState.loggedIn -> displayName
+        authState.checking -> "校验中"
+        else -> "登录 Wikidot"
+    }
+    val containerColor = if (authState.loggedIn) palette.statusGreenSoft else palette.bgApp
+    val borderColor = if (authState.loggedIn) palette.statusGreen.copy(alpha = 0.45f) else palette.borderStrong
+    val dotColor = when {
+        authState.loggedIn -> palette.statusGreen
+        authState.checking -> palette.clearanceAmber
+        else -> palette.inkMuted
+    }
+    val textColor = if (authState.loggedIn) palette.statusGreen else palette.inkPrimary
+
+    Row(
+        modifier = modifier
+            .widthIn(max = 136.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(containerColor)
+            .border(1.dp, borderColor, RoundedCornerShape(4.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.2.sp),
+            fontWeight = if (authState.loggedIn) FontWeight.SemiBold else FontWeight.Medium,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun WikidotAccountDialog(
+    authState: WikidotAuthState,
+    onDismiss: () -> Unit,
+    onRefresh: () -> Unit,
+    onSwitchAccount: () -> Unit,
+    onLogout: () -> Unit
+) {
+    val palette = LocalScpPalette.current
+    val displayName = authState.username?.trim().orEmpty().ifBlank { "已登录账号" }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.bgSurface,
+        shape = RoundedCornerShape(6.dp),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (authState.loggedIn) palette.statusGreen else palette.inkMuted)
+                )
+                Text(
+                    text = if (authState.loggedIn) "Wikidot 账号在线" else "Wikidot 会话已离线",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.inkPrimary
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (!authState.avatarUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = authState.avatarUrl,
+                            contentDescription = "Wikidot Avatar",
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .border(1.dp, palette.borderStrong, CircleShape)
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.AccountCircle,
+                            contentDescription = null,
+                            tint = if (authState.loggedIn) palette.statusGreen else palette.inkMuted,
+                            modifier = Modifier.size(38.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (authState.loggedIn) displayName else "未登录",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.inkPrimary
+                        )
+                        Text(
+                            text = if (authState.loggedIn) {
+                                "全球 Wikidot 分部共享会话 · 支持原版模式评分与讨论"
+                            } else {
+                                "当前 Cookie 会话已失效，请重新登录 Wikidot"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.inkSecondary
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onRefresh,
+                        enabled = !authState.checking,
+                        shape = RoundedCornerShape(4.dp),
+                        border = BorderStroke(1.dp, palette.borderStrong),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = if (authState.checking) "校验中..." else "刷新状态",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.inkPrimary
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onSwitchAccount,
+                        shape = RoundedCornerShape(4.dp),
+                        border = BorderStroke(1.dp, palette.crimson),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = if (authState.loggedIn) "切换 / 重登" else "重新登录",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.crimson
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭", color = palette.inkPrimary)
+            }
+        },
+        dismissButton = {
+            if (authState.loggedIn) {
+                TextButton(onClick = onLogout) {
+                    Text("退出登录", color = palette.statusRed)
+                }
+            }
+        }
+    )
 }
 
 @Composable

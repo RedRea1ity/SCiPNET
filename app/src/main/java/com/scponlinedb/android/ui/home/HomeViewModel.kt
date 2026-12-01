@@ -45,13 +45,23 @@ data class HomeUiState(
 class HomeViewModel(
     private val repository: ScpRepository,
     private val settingsRepository: SettingsRepository,
-    authManager: WikidotAuthManager
+    private val authManager: WikidotAuthManager
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
 
     val authState: StateFlow<WikidotAuthState> = authManager.authState
+
+    fun refreshAuthStatus() {
+        viewModelScope.launch {
+            authManager.checkAuthStatus(force = true)
+        }
+    }
+
+    fun logoutWikidot() {
+        authManager.logout()
+    }
 
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
