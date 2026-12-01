@@ -50,7 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.scponlinedb.android.data.model.BranchRegistry
+import com.scponlinedb.android.data.model.SiteRegistry
 import com.scponlinedb.android.ui.components.DossierItemRow
 import com.scponlinedb.android.ui.components.DossierMessageBox
 import com.scponlinedb.android.ui.theme.LocalScpPalette
@@ -64,16 +64,27 @@ fun CatalogScreen(
     val settings by viewModel.settings.collectAsState()
     val batchState by viewModel.batchState.collectAsState()
     val palette = LocalScpPalette.current
-    val branch = BranchRegistry.get(settings.activeSite)
+    val activeSite = SiteRegistry.get(settings.activeSite)
     var showBatchPanel by remember { mutableStateOf(false) }
 
-    val filteredEntries = remember(state.entries, state.filterQuery) {
+    val availableOrigins = remember(activeSite.id) {
+        activeSite.series.map { it.originBranch }.distinct()
+    }
+    val seriesInSelectedOrigin = remember(activeSite.id, state.selectedOrigin) {
+        activeSite.series.filter { it.originBranch == state.selectedOrigin }
+    }
+    val rangeBuckets = remember(state.entries) {
+        CatalogRangeHelper.buildBuckets(state.entries)
+    }
+
+    val filteredEntries = remember(state.entries, state.selectedRangeStart, state.filterQuery) {
         val q = state.filterQuery.trim().lowercase()
-        if (q.isEmpty()) state.entries
-        else state.entries.filter {
-            it.code.lowercase().contains(q) ||
-                it.subtitle.lowercase().contains(q) ||
-                it.slug.lowercase().contains(q)
+        state.entries.filter { entry ->
+            CatalogRangeHelper.matchesBucket(entry, state.selectedRangeStart) &&
+                (q.isEmpty() ||
+                    entry.code.lowercase().contains(q) ||
+                    entry.subtitle.lowercase().contains(q) ||
+                    entry.slug.lowercase().contains(q))
         }
     }
 
@@ -83,7 +94,6 @@ fun CatalogScreen(
             .background(palette.bgApp)
             .statusBarsPadding()
     ) {
-        // Header
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -102,50 +112,20 @@ fun CatalogScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "系列档案目录",
+                        text = "全球分部与系列目录",
                         style = MaterialTheme.typography.titleMedium,
                         color = palette.inkPrimary
                     )
                     Text(
-                        text = "${branch.displayName} · 共 ${filteredEntries.size} 条记录",
+                        text = "阅读站: ${activeSite.displayName} · 分部: ${state.selectedOrigin.shortLabel} · ${filteredEntries.size} 条",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.inkMuted
                     )
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    // Quick branch switch
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(palette.bgApp)
-                            .border(1.dp, palette.border, RoundedCornerShape(4.dp))
-                            .padding(2.dp)
-                    ) {
-                        BranchRegistry.list().forEach { b ->
-                            val active = b.id == branch.id
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(if (active) palette.crimson else Color.Transparent)
-                                    .clickable { viewModel.switchBranch(b.id) }
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                            ) {
-                                Text(
-                                    text = b.code,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (active) Color.White else palette.inkSecondary
-                                )
-                            }
-                        }
-                    }
-
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { showBatchPanel = !showBatchPanel }) {
                         Icon(
                             Icons.Default.CloudDownload,
@@ -153,36 +133,165 @@ fun CatalogScreen(
                             tint = if (showBatchPanel || batchState.running) palette.crimson else palette.inkSecondary
                         )
                     }
-
                     IconButton(onClick = { viewModel.refreshSeries() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "刷新目录", tint = palette.inkSecondary)
                     }
                 }
             }
 
-            // Series selector strip
+            // Row 1: Reading Wiki Site Selector (all 13 sites)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(horizontal = 12.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                branch.series.forEach { series ->
-                    val selected = series.slug == state.selectedSeriesSlug
+                Text(
+                    text = "站点",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.inkMuted
+                )
+                SiteRegistry.list().forEach { site ->
+                    val selected = site.id == activeSite.id
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(3.dp))
                             .background(if (selected) palette.crimson else palette.bgApp)
-                            .border(1.dp, if (selected) palette.crimson else palette.border, RoundedCornerShape(4.dp))
-                            .clickable { viewModel.selectSeries(series.slug) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .border(1.dp, if (selected) palette.crimson else palette.border, RoundedCornerShape(3.dp))
+                            .clickable { viewModel.switchSite(site.id) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = series.label,
+                            text = site.shortBadge,
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
                             color = if (selected) Color.White else palette.inkSecondary
                         )
+                    }
+                }
+            }
+
+            // Row 2: Origin Branch Filter (separating EN translation vs CN original vs JP/RU/DE/FR/KO...)
+            if (availableOrigins.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = "分部",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.inkMuted
+                    )
+                    availableOrigins.forEach { origin ->
+                        val selected = origin == state.selectedOrigin
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(if (selected) palette.crimsonSoft else palette.bgApp)
+                                .border(1.dp, if (selected) palette.crimson else palette.border, RoundedCornerShape(3.dp))
+                                .clickable { viewModel.selectOriginBranch(origin) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = origin.shortLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) palette.crimson else palette.inkSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Row 3: Series Picker inside selected origin branch
+            if (seriesInSelectedOrigin.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = "系列",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.inkMuted
+                    )
+                    seriesInSelectedOrigin.forEach { series ->
+                        val selected = series == state.selectedSeries
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(if (selected) palette.bgElevated else palette.bgApp)
+                                .border(1.dp, if (selected) palette.borderStrong else palette.border, RoundedCornerShape(3.dp))
+                                .clickable { viewModel.selectSeries(series) }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = series.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) palette.inkPrimary else palette.inkSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Row 4: Main-site style 100-entry sub-ranges (001-099, 100-199, 200-299, ...)
+            if (rangeBuckets.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = "分段",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.inkMuted
+                    )
+                    val allSelected = state.selectedRangeStart == null
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(if (allSelected) palette.crimson else palette.bgApp)
+                            .border(1.dp, if (allSelected) palette.crimson else palette.border, RoundedCornerShape(3.dp))
+                            .clickable { viewModel.selectRangeBucket(null) }
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "全部",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (allSelected) Color.White else palette.inkSecondary
+                        )
+                    }
+                    rangeBuckets.forEach { bucket ->
+                        val selected = state.selectedRangeStart == bucket.start
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(if (selected) palette.crimsonSoft else palette.bgApp)
+                                .border(1.dp, if (selected) palette.crimson else palette.border, RoundedCornerShape(3.dp))
+                                .clickable { viewModel.selectRangeBucket(bucket.start) }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = bucket.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) palette.crimson else palette.inkSecondary
+                            )
+                        }
                     }
                 }
             }
@@ -191,7 +300,7 @@ fun CatalogScreen(
             OutlinedTextField(
                 value = state.filterQuery,
                 onValueChange = { viewModel.onFilterChange(it) },
-                placeholder = { Text("在当前系列目录中过滤编号或标题...", style = MaterialTheme.typography.bodySmall) },
+                placeholder = { Text("在当前列表过滤编号或标题...", style = MaterialTheme.typography.bodySmall) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
@@ -205,8 +314,7 @@ fun CatalogScreen(
                 shape = RoundedCornerShape(4.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-                    .padding(bottom = 10.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
             )
 
             // Batch offline download drawer
@@ -313,7 +421,6 @@ fun CatalogScreen(
             HorizontalDivider(color = palette.border)
         }
 
-        // Catalog content
         when {
             state.loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -325,9 +432,11 @@ fun CatalogScreen(
                 Box(modifier = Modifier.padding(14.dp)) {
                     DossierMessageBox(
                         title = "系列目录获取失败",
-                        message = state.error ?: "请检查网络或镜像源设置",
+                        message = state.error ?: "请检查网络或镜像源设置；部分独立镜像站（如俄分原站）可能受 Cloudflare 保护，可切回「中文站」查阅对应分部中译，或直接用原版网页模式打开。",
                         primaryLabel = "重新加载",
-                        onPrimaryClick = { viewModel.refreshSeries() }
+                        onPrimaryClick = { viewModel.refreshSeries() },
+                        secondaryLabel = if (activeSite.id != SiteRegistry.ZH_CN.id) "切回中文站" else null,
+                        onSecondaryClick = { viewModel.switchSite(SiteRegistry.ZH_CN.id) }
                     )
                 }
             }
@@ -335,8 +444,8 @@ fun CatalogScreen(
             filteredEntries.isEmpty() -> {
                 Box(modifier = Modifier.padding(14.dp)) {
                     DossierMessageBox(
-                        title = "目录为空",
-                        message = "当前筛选条件下没有匹配的条目。"
+                        title = "暂无可展示条目",
+                        message = "当前筛选条件下未找到匹配档案。"
                     )
                 }
             }

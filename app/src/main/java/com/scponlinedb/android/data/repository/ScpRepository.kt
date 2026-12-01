@@ -12,6 +12,7 @@ import com.scponlinedb.android.data.model.ConnectivityResult
 import com.scponlinedb.android.data.model.ScpArticle
 import com.scponlinedb.android.data.model.SearchPageItem
 import com.scponlinedb.android.data.model.SeriesCatalog
+import com.scponlinedb.android.data.model.SiteRegistry
 import com.scponlinedb.android.data.network.ScpApiClient
 import com.scponlinedb.android.data.network.ScpHtmlParser
 import com.scponlinedb.android.data.prefs.SettingsRepository
@@ -47,15 +48,16 @@ class ScpRepository(
         forceOnline: Boolean = false,
         preferCache: Boolean = true
     ): ScpArticle = withContext(Dispatchers.IO) {
+        val siteId = SiteRegistry.normalizeSiteId(site)
         val normalizedSlug = ScpHtmlParser.normalizeSlug(slug)
-        val cached = cacheManager.getCachedArticle(site, normalizedSlug)
+        val cached = cacheManager.getCachedArticle(siteId, normalizedSlug)
         if (!forceOnline && preferCache && cached != null) {
             return@withContext cached
         }
 
         val settings = settingsRepository.current()
         try {
-            val fresh = apiClient.fetchArticle(site, normalizedSlug, settings)
+            val fresh = apiClient.fetchArticle(siteId, normalizedSlug, settings)
             val alreadyCached = cached != null
             if (!fresh.notFound && settings.autoCacheOnRead) {
                 return@withContext cacheManager.saveArticle(fresh, downloadImages = true)
@@ -73,7 +75,7 @@ class ScpRepository(
         cacheManager.saveArticle(article, downloadImages = downloadImages)
 
     suspend fun deleteArticleOffline(site: String, slug: String) =
-        cacheManager.deleteCached(site, slug)
+        cacheManager.deleteCached(SiteRegistry.normalizeSiteId(site), slug)
 
     suspend fun toggleFavorite(
         site: String,
@@ -83,7 +85,8 @@ class ScpRepository(
         groupName: String = "默认分组",
         note: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
-        val key = ScpHtmlParser.articleKey(site, slug)
+        val siteId = SiteRegistry.normalizeSiteId(site)
+        val key = ScpHtmlParser.articleKey(siteId, slug)
         val existing = favoriteDao.getByKey(key)
         if (existing != null) {
             favoriteDao.deleteByKey(key)
@@ -92,7 +95,7 @@ class ScpRepository(
             favoriteDao.upsert(
                 FavoriteEntity(
                     articleKey = key,
-                    site = site.lowercase(),
+                    site = siteId,
                     slug = ScpHtmlParser.normalizeSlug(slug),
                     title = title,
                     rating = rating,
@@ -116,12 +119,13 @@ class ScpRepository(
         subtitle: String,
         rating: Int?
     ) = withContext(Dispatchers.IO) {
-        val key = ScpHtmlParser.articleKey(site, slug)
+        val siteId = SiteRegistry.normalizeSiteId(site)
+        val key = ScpHtmlParser.articleKey(siteId, slug)
         val prevRatio = historyDao.getByKey(key)?.scrollRatio ?: 0f
         historyDao.upsert(
             HistoryEntity(
                 articleKey = key,
-                site = site.lowercase(),
+                site = siteId,
                 slug = ScpHtmlParser.normalizeSlug(slug),
                 title = title,
                 subtitle = subtitle,
@@ -153,8 +157,9 @@ class ScpRepository(
         seriesSlug: String,
         forceRefresh: Boolean = false
     ): SeriesCatalog = withContext(Dispatchers.IO) {
+        val siteId = SiteRegistry.normalizeSiteId(site)
         val cleanSlug = ScpHtmlParser.normalizeSlug(seriesSlug)
-        val key = "${site.lowercase()}:$cleanSlug"
+        val key = "$siteId:$cleanSlug"
         val cached = seriesCacheDao.getByKey(key)
         if (!forceRefresh && cached != null) {
             val items = runCatching { json.decodeFromString<List<CatalogEntry>>(cached.itemsJson) }.getOrNull()
@@ -170,7 +175,7 @@ class ScpRepository(
         }
         val settings = settingsRepository.current()
         try {
-            val fresh = apiClient.fetchSeriesCatalog(site, cleanSlug, settings)
+            val fresh = apiClient.fetchSeriesCatalog(siteId, cleanSlug, settings)
             seriesCacheDao.upsert(
                 SeriesCacheEntity(
                     cacheKey = key,

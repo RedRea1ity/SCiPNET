@@ -10,14 +10,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -28,14 +26,17 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -44,21 +45,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import com.scponlinedb.android.data.model.BranchRegistry
+import com.scponlinedb.android.data.model.SiteRegistry
 import com.scponlinedb.android.ui.components.DossierItemRow
 import com.scponlinedb.android.ui.components.DossierMessageBox
 import com.scponlinedb.android.ui.components.ScpEmblem
 import com.scponlinedb.android.ui.components.SectionRuleHeader
 import com.scponlinedb.android.ui.theme.LocalScpPalette
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
@@ -71,7 +75,8 @@ fun HomeScreen(
     val settings by viewModel.settings.collectAsState()
     val authState by viewModel.authState.collectAsState()
     val palette = LocalScpPalette.current
-    val branch = BranchRegistry.get(settings.activeSite)
+    val activeSite = SiteRegistry.get(settings.activeSite)
+    var showSitePicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(pendingTagFilter) {
         if (pendingTagFilter != null) {
@@ -86,7 +91,7 @@ fun HomeScreen(
             .background(palette.bgApp)
             .statusBarsPadding()
     ) {
-        // Authoritative Foundation Database Top Bar
+        // Canonical SCiPNET // RAISA Header
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -109,23 +114,22 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    ScpEmblem(size = 30.dp)
+                    ScpEmblem(size = 32.dp)
                     Column {
                         Text(
-                            text = "SCP Online Database",
+                            text = "SCiPNET // RAISA",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
                             color = palette.inkPrimary
                         )
                         Text(
-                            text = "SECURE · CONTAIN · PROTECT",
+                            text = "FOUNDATION ARCHIVE TERMINAL · 基金会档案终端",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.crimson
                         )
                     }
                 }
 
-                // Account status indicator pill
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
@@ -143,7 +147,7 @@ fun HomeScreen(
                             .background(if (authState.loggedIn) palette.statusGreen else palette.inkMuted)
                     )
                     Text(
-                        text = if (authState.loggedIn) authState.username.orEmpty() else "登录 Wikidot",
+                        text = if (authState.loggedIn) authState.username.orEmpty() else "登录",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.inkPrimary
                     )
@@ -157,7 +161,7 @@ fun HomeScreen(
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Terminal Query & Branch Control Panel
+            // Query & Reading-Site Control Panel
             item {
                 Surface(
                     color = palette.bgSurface,
@@ -166,8 +170,8 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -175,34 +179,70 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "档案检索与编号直达",
+                                text = "当前站点 · ${activeSite.displayName}",
                                 style = MaterialTheme.typography.titleSmall,
-                                color = palette.inkPrimary
+                                color = palette.inkPrimary,
+                                modifier = Modifier.weight(1f)
                             )
-                            // Branch switcher CN / EN
+
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(palette.bgApp)
-                                    .border(1.dp, palette.border, RoundedCornerShape(4.dp))
-                                    .padding(2.dp)
+                                    .background(palette.crimsonSoft)
+                                    .border(1.dp, palette.crimson, RoundedCornerShape(4.dp))
+                                    .clickable { showSitePicker = true }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                BranchRegistry.list().forEach { b ->
-                                    val active = b.id == branch.id
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(if (active) palette.crimson else Color.Transparent)
-                                            .clickable { viewModel.switchBranch(b.id) }
-                                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(
-                                            text = b.displayName,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (active) Color.White else palette.inkSecondary
-                                        )
-                                    }
+                                Icon(
+                                    Icons.Default.Language,
+                                    contentDescription = "切换语言站点",
+                                    tint = palette.crimson,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "全部站点 (13)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.crimson
+                                )
+                            }
+                        }
+
+                        // Quick site chips (top 7 popular sites)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            listOf(
+                                SiteRegistry.ZH_CN,
+                                SiteRegistry.EN,
+                                SiteRegistry.JP,
+                                SiteRegistry.RU,
+                                SiteRegistry.DE,
+                                SiteRegistry.FR,
+                                SiteRegistry.KO,
+                                SiteRegistry.ZH_TR,
+                                SiteRegistry.INT
+                            ).forEach { site ->
+                                val selected = site.id == activeSite.id
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(if (selected) palette.crimson else palette.bgApp)
+                                        .border(1.dp, if (selected) palette.crimson else palette.border, RoundedCornerShape(3.dp))
+                                        .clickable { viewModel.switchBranch(site.id) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = site.shortBadge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) Color.White else palette.inkSecondary
+                                    )
                                 }
                             }
                         }
@@ -217,7 +257,7 @@ fun HomeScreen(
                                 onValueChange = { viewModel.onQueryChange(it) },
                                 placeholder = {
                                     Text(
-                                        text = "输入 173、CN-001、网址 或 关键词...",
+                                        text = "173 / CN-001 / 040-JP / 1001-RU / 001-DE / 关键词",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = palette.inkMuted
                                     )
@@ -278,20 +318,30 @@ fun HomeScreen(
                                 label = if (state.rollingRandom) "抽取中..." else "随机 SCP",
                                 onClick = { viewModel.rollRandom("scp", onOpenArticle) }
                             )
-                            if (branch.hasOriginalSeries) {
+                            if (activeSite.id == SiteRegistry.ZH_CN.id) {
                                 QuickRandomButton(
                                     label = "随机中分原创",
                                     onClick = { viewModel.rollRandom("cn-original", onOpenArticle) }
                                 )
+                                QuickRandomButton(
+                                    label = "随机日分中译",
+                                    onClick = { viewModel.rollRandom("jp", onOpenArticle) }
+                                )
+                                QuickRandomButton(
+                                    label = "随机俄分中译",
+                                    onClick = { viewModel.rollRandom("ru", onOpenArticle) }
+                                )
+                                QuickRandomButton(
+                                    label = "随机德分中译",
+                                    onClick = { viewModel.rollRandom("de", onOpenArticle) }
+                                )
                             }
-                            QuickRandomButton(
-                                label = "随机外围故事",
-                                onClick = { viewModel.rollRandom("tale", onOpenArticle) }
-                            )
-                            QuickRandomButton(
-                                label = "随机搞笑 -J",
-                                onClick = { viewModel.rollRandom("joke", onOpenArticle) }
-                            )
+                            if (activeSite.tagMap.containsKey("tale")) {
+                                QuickRandomButton(
+                                    label = "随机外围故事",
+                                    onClick = { viewModel.rollRandom("tale", onOpenArticle) }
+                                )
+                            }
                         }
 
                         // Quick tags
@@ -301,7 +351,7 @@ fun HomeScreen(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            branch.quickTags.forEach { qt ->
+                            activeSite.quickTags.forEach { qt ->
                                 val selected = state.activeTag == qt.tag
                                 Box(
                                     modifier = Modifier
@@ -312,7 +362,7 @@ fun HomeScreen(
                                             if (selected) palette.crimson else palette.border,
                                             RoundedCornerShape(3.dp)
                                         )
-                                        .clickable { viewModel.searchByTag(branch.id, qt.tag) }
+                                        .clickable { viewModel.searchByTag(activeSite.id, qt.tag) }
                                         .padding(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
                                     Text(
@@ -372,7 +422,7 @@ fun HomeScreen(
                         item {
                             DossierMessageBox(
                                 title = "未检索到匹配档案",
-                                message = "可尝试更换关键词，或直接输入完整 SCP 编号（如 173、CN-001）。"
+                                message = "可尝试更换关键词，或直接输入完整分部编号（如 173、CN-001、040-JP、1001-RU、001-DE）。"
                             )
                         }
                     }
@@ -395,7 +445,7 @@ fun HomeScreen(
                 // Discover Feed Section
                 item {
                     SectionRuleHeader(
-                        title = "${branch.displayName} · 档案索引",
+                        title = "${activeSite.displayName} · 档案榜单",
                         trailing = {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 SortChip(
@@ -449,6 +499,82 @@ fun HomeScreen(
                                 tags = item.tags,
                                 onClick = { onOpenArticle(item.site, item.slug) }
                             )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSitePicker) {
+        ModalBottomSheet(
+            onDismissRequest = { showSitePicker = false },
+            containerColor = palette.bgSurface,
+            shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "选择阅读维基站点（全球分部节点）",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.inkPrimary
+                )
+                Text(
+                    text = "阅读站点决定你阅读的语言版本；在「中文维基站」下可同时查阅主站中译、中分原创及日/俄/德/法/韩等全部国际分部中译。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.inkSecondary
+                )
+                HorizontalDivider(color = palette.border)
+                LazyColumn(
+                    modifier = Modifier.height(380.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(SiteRegistry.list(), key = { it.id }) { site ->
+                        val selected = site.id == activeSite.id
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    viewModel.switchBranch(site.id)
+                                    showSitePicker = false
+                                },
+                            color = if (selected) palette.crimsonSoft else palette.bgApp,
+                            shape = RoundedCornerShape(4.dp),
+                            border = BorderStroke(1.dp, if (selected) palette.crimson else palette.border)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${site.displayName} (${site.shortBadge})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (selected) palette.crimson else palette.inkPrimary
+                                    )
+                                    Text(
+                                        text = site.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.inkMuted
+                                    )
+                                }
+                                if (selected) {
+                                    Text(
+                                        text = "ACTIVE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.crimson
+                                    )
+                                }
+                            }
                         }
                     }
                 }

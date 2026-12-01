@@ -1,12 +1,15 @@
 package com.scponlinedb.android.ui.navigation
 
 import android.net.Uri
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -109,7 +112,8 @@ fun AppNavigation(container: AppContainer) {
             repository = container.repository,
             cacheManager = container.cacheManager,
             settingsRepository = container.settingsRepository,
-            authManager = container.authManager
+            authManager = container.authManager,
+            gitHubUpdater = container.gitHubUpdater
         )
     )
 
@@ -123,6 +127,7 @@ fun AppNavigation(container: AppContainer) {
 
     Scaffold(
         containerColor = palette.bgApp,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (showBottomBar) {
                 Column(
@@ -194,7 +199,11 @@ fun AppNavigation(container: AppContainer) {
         ) {
             NavHost(
                 navController = navController,
-                startDestination = MainTab.Home.route
+                startDestination = MainTab.Home.route,
+                enterTransition = { EnterTransition.None },
+                exitTransition = { ExitTransition.None },
+                popEnterTransition = { EnterTransition.None },
+                popExitTransition = { ExitTransition.None }
             ) {
                 composable(MainTab.Home.route) {
                     HomeScreen(
@@ -223,18 +232,19 @@ fun AppNavigation(container: AppContainer) {
                 composable(MainTab.Terminal.route) {
                     TerminalScreen(
                         viewModel = terminalViewModel,
-                        onOpenWikidotLogin = openWikidotLogin
+                        onOpenWikidotLogin = openWikidotLogin,
+                        onOpenArticle = openArticle
                     )
                 }
 
                 composable(
                     route = Routes.READER,
                     arguments = listOf(
-                        navArgument("site") { type = NavType.StringType; defaultValue = "cn" },
+                        navArgument("site") { type = NavType.StringType; defaultValue = "zh-cn" },
                         navArgument("slug") { type = NavType.StringType; defaultValue = "scp-173" }
                     )
                 ) { entry ->
-                    val site = entry.arguments?.getString("site") ?: "cn"
+                    val site = entry.arguments?.getString("site") ?: "zh-cn"
                     val slug = entry.arguments?.getString("slug") ?: "scp-173"
                     val readerViewModel: ReaderViewModel = viewModel(
                         key = "reader:$site:$slug",
@@ -249,6 +259,7 @@ fun AppNavigation(container: AppContainer) {
                         viewModel = readerViewModel,
                         assetLoader = container.cacheManager.assetLoader,
                         onNavigateBack = { navController.popBackStack() },
+                        onNavigateToArticle = openArticle,
                         onOpenTagSearch = { tagSite, tag ->
                             pendingTagFilter = tagSite to tag
                             navController.navigate(MainTab.Home.route) {

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import com.scponlinedb.android.data.cache.OfflineCacheManager
 import com.scponlinedb.android.data.db.AppDatabase
+import com.scponlinedb.android.data.network.GitHubUpdater
 import com.scponlinedb.android.data.network.ScpApiClient
 import com.scponlinedb.android.data.network.WebViewCookieJar
 import com.scponlinedb.android.data.network.WikidotAuthManager
@@ -16,6 +17,7 @@ class AppContainer(context: Context) {
     val cookieJar: WebViewCookieJar = WebViewCookieJar()
     val apiClient: ScpApiClient = ScpApiClient(cookieJar)
     val authManager: WikidotAuthManager = WikidotAuthManager(apiClient, settingsRepository)
+    val gitHubUpdater: GitHubUpdater = GitHubUpdater(context, apiClient)
     val cacheManager: OfflineCacheManager = OfflineCacheManager(
         context = context,
         cacheDao = database.articleCacheDao(),

@@ -10,14 +10,14 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.scponlinedb.android.data.model.AppSettings
-import com.scponlinedb.android.data.model.BranchRegistry
 import com.scponlinedb.android.data.model.ReadingEnginePreference
+import com.scponlinedb.android.data.model.SiteRegistry
 import com.scponlinedb.android.data.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "scp_online_db_settings")
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "scipnet_settings")
 
 class SettingsRepository(private val context: Context) {
     private object Keys {
@@ -29,14 +29,14 @@ class SettingsRepository(private val context: Context) {
         val ORIGINAL_SIMPLIFY_CHROME = booleanPreferencesKey("original_simplify_chrome")
         val ORIGINAL_SMART_DARK_ADAPT = booleanPreferencesKey("original_smart_dark_adapt")
         val AUTO_CACHE_ON_READ = booleanPreferencesKey("auto_cache_on_read")
-        val CN_BASE_URL = stringPreferencesKey("cn_base_url")
+        val ZH_CN_BASE_URL = stringPreferencesKey("zh_cn_base_url")
         val EN_BASE_URL = stringPreferencesKey("en_base_url")
         val CROM_API_URL = stringPreferencesKey("crom_api_url")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
         AppSettings(
-            activeSite = prefs[Keys.ACTIVE_SITE] ?: "cn",
+            activeSite = SiteRegistry.normalizeSiteId(prefs[Keys.ACTIVE_SITE]),
             themeMode = ThemeMode.fromKey(prefs[Keys.THEME_MODE]),
             readingEngine = ReadingEnginePreference.fromKey(prefs[Keys.READING_ENGINE]),
             fontSizeSp = (prefs[Keys.FONT_SIZE_SP] ?: 16).coerceIn(13, 24),
@@ -44,8 +44,8 @@ class SettingsRepository(private val context: Context) {
             originalSimplifyChrome = prefs[Keys.ORIGINAL_SIMPLIFY_CHROME] ?: true,
             originalSmartDarkAdapt = prefs[Keys.ORIGINAL_SMART_DARK_ADAPT] ?: true,
             autoCacheOnRead = prefs[Keys.AUTO_CACHE_ON_READ] ?: false,
-            cnBaseUrl = prefs[Keys.CN_BASE_URL]?.ifBlank { null } ?: BranchRegistry.CN.defaultBaseUrl,
-            enBaseUrl = prefs[Keys.EN_BASE_URL]?.ifBlank { null } ?: BranchRegistry.EN.defaultBaseUrl,
+            zhCnBaseUrl = prefs[Keys.ZH_CN_BASE_URL]?.ifBlank { null } ?: SiteRegistry.ZH_CN.defaultBaseUrl,
+            enBaseUrl = prefs[Keys.EN_BASE_URL]?.ifBlank { null } ?: SiteRegistry.EN.defaultBaseUrl,
             cromApiUrl = prefs[Keys.CROM_API_URL]?.ifBlank { null } ?: "https://api.crom.avn.sh/graphql"
         )
     }
@@ -53,7 +53,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun current(): AppSettings = settingsFlow.first()
 
     suspend fun setActiveSite(site: String) {
-        context.settingsDataStore.edit { it[Keys.ACTIVE_SITE] = site.lowercase() }
+        context.settingsDataStore.edit { it[Keys.ACTIVE_SITE] = SiteRegistry.normalizeSiteId(site) }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -84,10 +84,10 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { it[Keys.AUTO_CACHE_ON_READ] = enabled }
     }
 
-    suspend fun setMirrorUrls(cnUrl: String, enUrl: String, cromUrl: String) {
+    suspend fun setMirrorUrls(zhCnUrl: String, enUrl: String, cromUrl: String) {
         context.settingsDataStore.edit {
-            it[Keys.CN_BASE_URL] = cnUrl.trim().trimEnd('/').ifBlank { BranchRegistry.CN.defaultBaseUrl }
-            it[Keys.EN_BASE_URL] = enUrl.trim().trimEnd('/').ifBlank { BranchRegistry.EN.defaultBaseUrl }
+            it[Keys.ZH_CN_BASE_URL] = zhCnUrl.trim().trimEnd('/').ifBlank { SiteRegistry.ZH_CN.defaultBaseUrl }
+            it[Keys.EN_BASE_URL] = enUrl.trim().trimEnd('/').ifBlank { SiteRegistry.EN.defaultBaseUrl }
             it[Keys.CROM_API_URL] = cromUrl.trim().ifBlank { "https://api.crom.avn.sh/graphql" }
         }
     }

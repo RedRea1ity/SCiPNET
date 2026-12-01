@@ -98,7 +98,7 @@ class OfflineCacheManager(
     suspend fun saveArticle(article: ScpArticle, downloadImages: Boolean = true): ScpArticle =
         withContext(Dispatchers.IO) {
             if (article.notFound) return@withContext article
-            val site = article.site.lowercase()
+            val site = com.scponlinedb.android.data.model.SiteRegistry.normalizeSiteId(article.site)
             val slug = ScpHtmlParser.normalizeSlug(article.slug)
             val key = ScpHtmlParser.articleKey(site, slug)
 

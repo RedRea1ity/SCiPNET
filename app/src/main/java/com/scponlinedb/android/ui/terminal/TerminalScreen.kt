@@ -1,5 +1,7 @@
 package com.scponlinedb.android.ui.terminal
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -43,35 +47,45 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.scponlinedb.android.BuildConfig
 import com.scponlinedb.android.data.model.ReadingEnginePreference
+import com.scponlinedb.android.data.model.SiteRegistry
 import com.scponlinedb.android.data.model.ThemeMode
+import com.scponlinedb.android.data.network.GitHubUpdater
 import com.scponlinedb.android.ui.components.SectionRuleHeader
 import com.scponlinedb.android.ui.components.formatByteSize
 import com.scponlinedb.android.ui.theme.LocalScpPalette
+import kotlinx.coroutines.launch
+import kotlin.random.Random
 
 @Composable
 fun TerminalScreen(
     viewModel: TerminalViewModel,
-    onOpenWikidotLogin: () -> Unit
+    onOpenWikidotLogin: () -> Unit,
+    onOpenArticle: (site: String, slug: String) -> Unit
 ) {
     val settings by viewModel.settings.collectAsState()
     val authState by viewModel.authState.collectAsState()
     val cacheStats by viewModel.cacheStats.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
     val palette = LocalScpPalette.current
+    val context = LocalContext.current
 
+    val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    var cnUrlInput by remember(settings.cnBaseUrl) { mutableStateOf(settings.cnBaseUrl) }
+    var cnUrlInput by remember(settings.zhCnBaseUrl) { mutableStateOf(settings.zhCnBaseUrl) }
     var enUrlInput by remember(settings.enBaseUrl) { mutableStateOf(settings.enBaseUrl) }
     var cromUrlInput by remember(settings.cromApiUrl) { mutableStateOf(settings.cromApiUrl) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
@@ -84,18 +98,19 @@ fun TerminalScreen(
 
     Scaffold(
         containerColor = palette.bgApp,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .statusBarsPadding()
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.bgSurface)
+                    .statusBarsPadding()
             ) {
                 Box(
                     modifier = Modifier
@@ -105,12 +120,12 @@ fun TerminalScreen(
                 )
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                     Text(
-                        text = "终端控制与认证",
+                        text = "SCiPNET 终端控制与认证",
                         style = MaterialTheme.typography.titleMedium,
                         color = palette.inkPrimary
                     )
                     Text(
-                        text = "SCP Online Database v${BuildConfig.VERSION_NAME} · RAISA Mobile Client",
+                        text = "SCiPNET // RAISA v${BuildConfig.VERSION_NAME} · Foundation Mobile Terminal",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.inkMuted
                     )
@@ -332,8 +347,8 @@ fun TerminalScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            MirrorTextField("中文分部地址 (CN)", cnUrlInput) { cnUrlInput = it }
-                            MirrorTextField("英文主站地址 (EN)", enUrlInput) { enUrlInput = it }
+                            MirrorTextField("中文维基站地址 (scp-wiki-cn)", cnUrlInput) { cnUrlInput = it }
+                            MirrorTextField("英文主站地址 (scp-wiki)", enUrlInput) { enUrlInput = it }
                             MirrorTextField("Crom GraphQL API", cromUrlInput) { cromUrlInput = it }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -432,8 +447,141 @@ fun TerminalScreen(
 
                             HorizontalDivider(color = palette.border)
 
+                            // GitHub Releases self-update bar
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = "版本更新 · v${BuildConfig.VERSION_NAME}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = palette.inkPrimary
+                                        )
+                                        val releaseInfo = uiState.latestRelease
+                                        val subText = when {
+                                            uiState.downloadingUpdate ->
+                                                "正在从 GitHub 拉取新版本 (${(uiState.updateProgress * 100).toInt()}%)..."
+                                            uiState.checkingUpdate ->
+                                                "正在查询 ${GitHubUpdater.GITHUB_OWNER}/${GitHubUpdater.GITHUB_REPO}..."
+                                            releaseInfo != null && releaseInfo.hasUpdate ->
+                                                "发现新版本 ${releaseInfo.tagName}（点击右侧立即拉取安装）"
+                                            releaseInfo != null ->
+                                                "已是最新（GitHub 最新 ${releaseInfo.tagName}）"
+                                            uiState.updateError != null ->
+                                                uiState.updateError!!
+                                            else ->
+                                                "从 GitHub Releases (${GitHubUpdater.GITHUB_OWNER}/${GitHubUpdater.GITHUB_REPO}) 拉取最新版本"
+                                        }
+                                        Text(
+                                            text = subText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (releaseInfo?.hasUpdate == true) palette.crimson else palette.inkMuted
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (uiState.latestRelease?.hasUpdate == true &&
+                                            !uiState.latestRelease?.apkDownloadUrl.isNullOrBlank()
+                                        ) {
+                                            Button(
+                                                onClick = { viewModel.downloadAndInstallLatest() },
+                                                enabled = !uiState.downloadingUpdate,
+                                                shape = RoundedCornerShape(4.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = palette.crimson),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (uiState.downloadingUpdate) "下载中" else "拉取更新",
+                                                    style = MaterialTheme.typography.labelMedium
+                                                )
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { viewModel.checkForUpdates() },
+                                            enabled = !uiState.checkingUpdate && !uiState.downloadingUpdate,
+                                            shape = RoundedCornerShape(4.dp),
+                                            border = BorderStroke(1.dp, palette.borderStrong),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = if (uiState.checkingUpdate) "检查中" else "检查更新",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = palette.inkPrimary
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (uiState.downloadingUpdate) {
+                                    LinearProgressIndicator(
+                                        progress = { uiState.updateProgress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp),
+                                        color = palette.crimson,
+                                        trackColor = palette.border
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = palette.border)
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "作者：",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.inkSecondary
+                                )
+                                Text(
+                                    text = "红现实",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.crimson,
+                                    textDecoration = TextDecoration.Underline,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .clickable {
+                                            if (Random.nextFloat() < 0.45f) {
+                                                onOpenArticle(SiteRegistry.ZH_CN.id, "scp-3001")
+                                            } else {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("休谟读数 1.00 Hm · 现实基准稳定（再点试试？）")
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 3.dp, vertical = 1.dp)
+                                )
+                                Text(
+                                    text = "· 使用 Antigravity（反重力）构建",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.inkSecondary
+                                )
+                            }
+
                             Text(
-                                text = "SCP Online Database 客户端代码采用 MIT 协议开源，架构设计参考自开源项目 toydream525/scp-archive-desktop。所有 SCP 基金会文档内容、术语与徽标衍生素材均遵循 CC BY-SA 3.0 协议；全站搜索与随机接口由社区维护的 Crom API 提供支持。",
+                                text = "GitHub 仓库：${GitHubUpdater.REPO_HTML_URL}（点击查看源码与历史版本）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.crimson,
+                                textDecoration = TextDecoration.Underline,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .clickable {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse(GitHubUpdater.REPO_HTML_URL))
+                                            )
+                                        }
+                                    }
+                                    .padding(vertical = 2.dp)
+                            )
+
+                            Text(
+                                text = "SCiPNET // RAISA 客户端源码以 MIT 协议开源并发布至 GitHub，架构设计参考自开源项目 toydream525/scp-archive-desktop。所有 SCP 基金会文档内容、术语与徽标衍生素材均遵循 CC BY-SA 3.0 协议；全球各分部检索与随机接口由社区维护的 Crom API 提供支持。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.inkSecondary
                             )

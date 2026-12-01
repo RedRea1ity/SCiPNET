@@ -1,11 +1,12 @@
 package com.scponlinedb.android.data.network
 
 import com.scponlinedb.android.data.model.AppSettings
-import com.scponlinedb.android.data.model.BranchRegistry
 import com.scponlinedb.android.data.model.BreadcrumbItem
 import com.scponlinedb.android.data.model.CatalogEntry
+import com.scponlinedb.android.data.model.OriginBranch
 import com.scponlinedb.android.data.model.ScpArticle
 import com.scponlinedb.android.data.model.SearchPageItem
+import com.scponlinedb.android.data.model.SiteRegistry
 import com.scponlinedb.android.data.model.SmartQueryIntent
 import com.scponlinedb.android.data.model.TocItem
 import com.scponlinedb.android.data.model.WikidotAuthState
@@ -14,10 +15,20 @@ import java.net.URI
 
 object ScpHtmlParser {
 
+    private const val SUFFIX_BRANCHES = "jp|ru|de|fr|ko|zh|pl|it|es|pt|th|cs|vn|ua|int"
+
     private val PURE_NUMBER_REGEX = Regex("^\\d{1,5}$")
-    private val CN_SHORT_REGEX = Regex("^(?:scp[-\\s]?)?cn[-\\s]?(\\d{1,5}(?:-[a-z0-9]+)?)$", RegexOption.IGNORE_CASE)
-    private val SCP_CODE_REGEX = Regex("^scp[-\\s]?([a-z]{2,3}[-\\s])?(\\d{1,5}(?:-[a-z0-9]+)?)$", RegexOption.IGNORE_CASE)
-    private val MAIN_SERIES_ITEM_REGEX = Regex("^scp-([a-z]{2,3}-)?\\d+", RegexOption.IGNORE_CASE)
+    private val CN_INFIX_INPUT_REGEX = Regex("^(?:scp[-\\s]?)?cn[-\\s]?(\\d{1,5}(?:-[a-z0-9]+)?)$", RegexOption.IGNORE_CASE)
+    private val SUFFIX_INPUT_REGEX = Regex(
+        "^(?:scp[-\\s]?)?(\\d{1,5})[-\\s]?($SUFFIX_BRANCHES)(?:-(j|ex|arc|d))?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val PREFIX_BRANCH_INPUT_REGEX = Regex(
+        "^(?:scp[-\\s]?)?($SUFFIX_BRANCHES)[-\\s]?(\\d{1,5})(?:-(j|ex|arc|d))?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val MAIN_SCP_CODE_REGEX = Regex("^scp[-\\s]?(\\d{1,5})(?:-(j|ex|arc|d))?$", RegexOption.IGNORE_CASE)
+    private val MAIN_SERIES_ITEM_REGEX = Regex("^scp-(?:(?:cn|pl|zh)-)?\\d+", RegexOption.IGNORE_CASE)
     private val RATING_NUMBER_REGEX = Regex("[+-]?\\d+")
     private val FOOTNOTE_TARGET_REGEX = Regex("footnote-\\d+")
     private val FOOTNOTE_BACK_REGEX = Regex("footnoteref-\\d+")
@@ -38,19 +49,19 @@ object ScpHtmlParser {
     }
 
     fun articleKey(site: String, slug: String): String =
-        "${site.lowercase()}:${normalizeSlug(slug)}"
+        "${SiteRegistry.normalizeSiteId(site)}:${normalizeSlug(slug)}"
 
     fun detectSiteFromUrl(rawUrl: String, settings: AppSettings = AppSettings()): Pair<String, String>? {
         return runCatching {
             val uri = URI(rawUrl)
             val host = uri.host?.lowercase() ?: return null
-            for (branch in BranchRegistry.list()) {
-                val customHost = runCatching { URI(settings.baseUrlFor(branch.id)).host?.lowercase() }.getOrNull().orEmpty()
-                val matched = host == customHost || branch.hostMatchers.any { matcher ->
+            for (site in SiteRegistry.list()) {
+                val customHost = runCatching { URI(settings.baseUrlFor(site.id)).host?.lowercase() }.getOrNull().orEmpty()
+                val matched = host == customHost || site.hostMatchers.any { matcher ->
                     host == matcher || host.endsWith(".$matcher")
                 }
                 if (matched) {
-                    return branch.id to normalizeSlug(uri.path)
+                    return site.id to normalizeSlug(uri.path)
                 }
             }
             null
@@ -74,13 +85,25 @@ object ScpHtmlParser {
         }.getOrDefault(trimmed)
     }
 
+    private fun padScpNumber(num: String): String =
+        if (num.length < 3) num.padStart(3, '0') else num
+
+    /**
+     * Resolves user input into either direct article open or full-site search:
+     * - Full URL -> detected site + slug
+     * - "173" / "SCP-173" -> activeSite + "scp-173"
+     * - "CN-001" / "SCP-CN-1000" -> "zh-cn" (or activeSite if INT) + "scp-cn-001"
+     * - "040-JP" / "JP-040" / "SCP-040-JP" -> activeSite (if zh-cn/int/jp) else jp + "scp-040-jp"
+     * - "1001-RU" / "RU-1001" / "001-DE" / "DE-001" / "001-FR" / "001-KO" ... -> normalized suffix slug!
+     */
     fun resolveSmartQuery(
         input: String,
         activeSite: String,
         settings: AppSettings = AppSettings()
     ): SmartQueryIntent {
+        val currentSite = SiteRegistry.normalizeSiteId(activeSite)
         val q = input.trim()
-        if (q.isEmpty()) return SmartQueryIntent.SearchKeyword(activeSite, "")
+        if (q.isEmpty()) return SmartQueryIntent.SearchKeyword(currentSite, "")
 
         if (q.startsWith("http://", ignoreCase = true) || q.startsWith("https://", ignoreCase = true)) {
             val detected = detectSiteFromUrl(q, settings)
@@ -90,37 +113,54 @@ object ScpHtmlParser {
         }
 
         if (PURE_NUMBER_REGEX.matches(q)) {
-            val padded = if (q.length < 3) q.padStart(3, '0') else q
-            return SmartQueryIntent.OpenArticle(activeSite, "scp-$padded")
+            return SmartQueryIntent.OpenArticle(currentSite, "scp-${padScpNumber(q)}")
         }
 
-        CN_SHORT_REGEX.matchEntire(q)?.let { match ->
+        CN_INFIX_INPUT_REGEX.matchEntire(q)?.let { match ->
             val rest = match.groupValues[1].lowercase()
             val numPart = rest.substringBefore('-')
             val suffix = if (rest.contains('-')) "-${rest.substringAfter('-')}" else ""
-            val padded = if (numPart.length < 3) numPart.padStart(3, '0') else numPart
-            return SmartQueryIntent.OpenArticle("cn", "scp-cn-$padded$suffix")
+            val targetSite = if (currentSite == SiteRegistry.INT.id) SiteRegistry.INT.id else SiteRegistry.ZH_CN.id
+            return SmartQueryIntent.OpenArticle(targetSite, "scp-cn-${padScpNumber(numPart)}$suffix")
         }
 
-        SCP_CODE_REGEX.matchEntire(q)?.let { match ->
-            val branchPrefix = match.groupValues[1].trim().trimEnd('-').lowercase()
-            val rest = match.groupValues[2].lowercase()
-            val numPart = rest.substringBefore('-')
-            val suffix = if (rest.contains('-')) "-${rest.substringAfter('-')}" else ""
-            val padded = if (numPart.length < 3) numPart.padStart(3, '0') else numPart
-            return if (branchPrefix.isNotEmpty()) {
-                val targetSite = if (branchPrefix == "cn") "cn" else activeSite
-                SmartQueryIntent.OpenArticle(targetSite, "scp-$branchPrefix-$padded$suffix")
-            } else {
-                SmartQueryIntent.OpenArticle(activeSite, "scp-$padded$suffix")
+        SUFFIX_INPUT_REGEX.matchEntire(q)?.let { match ->
+            val num = padScpNumber(match.groupValues[1])
+            val branchCode = match.groupValues[2].lowercase()
+            val extra = match.groupValues[3].lowercase().takeIf { it.isNotEmpty() }?.let { "-$it" }.orEmpty()
+            val origin = OriginBranch.bySuffix(branchCode)
+            val targetSite = when {
+                currentSite == SiteRegistry.ZH_CN.id || currentSite == SiteRegistry.INT.id -> currentSite
+                origin != null -> origin.nativeSiteId
+                else -> currentSite
             }
+            return SmartQueryIntent.OpenArticle(targetSite, "scp-$num-$branchCode$extra")
+        }
+
+        PREFIX_BRANCH_INPUT_REGEX.matchEntire(q)?.let { match ->
+            val branchCode = match.groupValues[1].lowercase()
+            val num = padScpNumber(match.groupValues[2])
+            val extra = match.groupValues[3].lowercase().takeIf { it.isNotEmpty() }?.let { "-$it" }.orEmpty()
+            val origin = OriginBranch.bySuffix(branchCode)
+            val targetSite = when {
+                currentSite == SiteRegistry.ZH_CN.id || currentSite == SiteRegistry.INT.id -> currentSite
+                origin != null -> origin.nativeSiteId
+                else -> currentSite
+            }
+            return SmartQueryIntent.OpenArticle(targetSite, "scp-$num-$branchCode$extra")
+        }
+
+        MAIN_SCP_CODE_REGEX.matchEntire(q)?.let { match ->
+            val num = padScpNumber(match.groupValues[1])
+            val extra = match.groupValues[2].lowercase().takeIf { it.isNotEmpty() }?.let { "-$it" }.orEmpty()
+            return SmartQueryIntent.OpenArticle(currentSite, "scp-$num$extra")
         }
 
         if (q.startsWith("/") && !q.contains(' ')) {
-            return SmartQueryIntent.OpenArticle(activeSite, normalizeSlug(q))
+            return SmartQueryIntent.OpenArticle(currentSite, normalizeSlug(q))
         }
 
-        return SmartQueryIntent.SearchKeyword(activeSite, q)
+        return SmartQueryIntent.SearchKeyword(currentSite, q)
     }
 
     fun parseArticleHtml(
@@ -131,7 +171,8 @@ object ScpHtmlParser {
         settings: AppSettings = AppSettings(),
         nowMs: Long = System.currentTimeMillis()
     ): ScpArticle {
-        val baseUrl = settings.baseUrlFor(site)
+        val siteId = SiteRegistry.normalizeSiteId(site)
+        val baseUrl = settings.baseUrlFor(siteId)
         val doc = Jsoup.parse(rawHtml, baseUrl)
 
         val pageTitle = doc.selectFirst("#page-title")?.text()?.trim().orEmpty()
@@ -169,14 +210,14 @@ object ScpHtmlParser {
             val detected = detectSiteFromUrl(abs, settings)
             BreadcrumbItem(
                 text = text,
-                site = detected?.first ?: site,
+                site = detected?.first ?: siteId,
                 slug = detected?.second ?: normalizeSlug(href)
             )
         }
 
         if (contentEl == null) {
             return ScpArticle(
-                site = site,
+                site = siteId,
                 slug = slug,
                 url = url,
                 title = pageTitle,
@@ -211,13 +252,11 @@ object ScpHtmlParser {
             hasCustomTheme ||
             hasAcsBar
 
-        // Remove non-body widgets & inline style/script for Clean Reader mode
         contentEl.select(
             "script, style, .page-rate-widget-box, .creditRate, #u-credit-view, #u-credit-otherwise, " +
                 ".rate-box-with-credit-button, .heritage-rating-module, .modalcontainer, .modalbox"
         ).remove()
 
-        // Footnote references
         contentEl.select("a.footnoteref").forEach { el ->
             val onclick = el.attr("onclick")
             FOOTNOTE_TARGET_REGEX.find(onclick)?.let { match ->
@@ -227,7 +266,6 @@ object ScpHtmlParser {
             el.removeAttr("onclick")
         }
 
-        // Footnote backlinks
         contentEl.select(".footnote-footer a").forEach { el ->
             val onclick = el.attr("onclick")
             FOOTNOTE_BACK_REGEX.find(onclick)?.let { match ->
@@ -237,13 +275,11 @@ object ScpHtmlParser {
             }
         }
 
-        // Collapsibles
         contentEl.select(".collapsible-block-link").forEach { el ->
             el.attr("href", "javascript:;")
             el.removeAttr("onclick")
         }
 
-        // Images
         val imageSet = linkedSetOf<String>()
         contentEl.select("img").forEach { img ->
             val rawSrc = img.attr("src").ifBlank { img.attr("data-src") }
@@ -251,14 +287,13 @@ object ScpHtmlParser {
             val absSrc = resolveAbsoluteUrl(rawSrc, baseUrl)
             img.attr("src", absSrc)
             img.attr("data-orig-src", absSrc)
-            img.attr("loading", "lazy")
+            img.attr("loading", "eager")
             img.attr("referrerpolicy", "no-referrer")
             if (absSrc.startsWith("http://") || absSrc.startsWith("https://")) {
                 imageSet.add(absSrc)
             }
         }
 
-        // Links
         contentEl.select("a").forEach { anchor ->
             if (anchor.hasClass("collapsible-block-link") ||
                 anchor.hasClass("footnoteref") ||
@@ -284,7 +319,6 @@ object ScpHtmlParser {
             }
         }
 
-        // Replace embedded iframes with clean switch-to-original prompt
         contentEl.select("iframe").forEach { iframe ->
             iframe.replaceWith(
                 Jsoup.parseBodyFragment(
@@ -293,7 +327,6 @@ object ScpHtmlParser {
             )
         }
 
-        // TOC extraction
         val toc = mutableListOf<TocItem>()
         var headingIndex = 0
         contentEl.select("h1, h2, h3, h4").forEach { heading ->
@@ -308,7 +341,7 @@ object ScpHtmlParser {
         val excerpt = contentEl.text().replace(Regex("\\s+"), " ").trim().take(180)
 
         return ScpArticle(
-            site = site,
+            site = siteId,
             slug = slug,
             url = url,
             title = pageTitle,
@@ -332,7 +365,8 @@ object ScpHtmlParser {
         seriesSlug: String,
         settings: AppSettings = AppSettings()
     ): Pair<String, List<CatalogEntry>> {
-        val baseUrl = settings.baseUrlFor(site)
+        val siteId = SiteRegistry.normalizeSiteId(site)
+        val baseUrl = settings.baseUrlFor(siteId)
         val slug = normalizeSlug(seriesSlug)
         val doc = Jsoup.parse(rawHtml, baseUrl)
         val content = doc.selectFirst("#page-content") ?: return slug to emptyList()
@@ -340,6 +374,14 @@ object ScpHtmlParser {
         val items = mutableListOf<CatalogEntry>()
         val seen = hashSetOf<String>()
         var currentSection = ""
+
+        val isStrictScpSeries = slug.startsWith("scp-series") ||
+            slug.startsWith("scp-serie") ||
+            slug.startsWith("scp-list") ||
+            slug.startsWith("liste-") ||
+            slug.startsWith("lista-") ||
+            slug.startsWith("serie-scp") ||
+            slug.startsWith("series-1-")
 
         content.select("h1, h2, h3, li, .content-panel p").forEach { el ->
             val tag = el.tagName().lowercase()
@@ -369,7 +411,12 @@ object ScpHtmlParser {
                 return@forEach
             }
 
-            if (slug.startsWith("scp-series") && !MAIN_SERIES_ITEM_REGEX.containsMatchIn(itemSlug)) {
+            if (isStrictScpSeries && !MAIN_SERIES_ITEM_REGEX.containsMatchIn(itemSlug)) {
+                return@forEach
+            }
+
+            // For /scp-international, keep SCP entries (scp-xxx-jp, scp-xxx-ru, etc.) cleanly
+            if (slug == "scp-international" && !itemSlug.startsWith("scp-")) {
                 return@forEach
             }
 
@@ -402,10 +449,6 @@ object ScpHtmlParser {
         return title to items
     }
 
-    /**
-     * Strict login-status parser ported from toydream525/scp-archive-desktop auth-service.js.
-     * Inspects strictly inside #login-status so author credit blocks in article bodies never false-trigger.
-     */
     fun parseWikidotLoginStatus(rawHtml: String, nowMs: Long = System.currentTimeMillis()): WikidotAuthState? {
         val doc = Jsoup.parse(rawHtml)
         val status = doc.selectFirst("#login-status") ?: return null
@@ -453,7 +496,8 @@ object ScpHtmlParser {
         site: String,
         settings: AppSettings = AppSettings()
     ): List<SearchPageItem> {
-        val baseUrl = settings.baseUrlFor(site)
+        val siteId = SiteRegistry.normalizeSiteId(site)
+        val baseUrl = settings.baseUrlFor(siteId)
         val doc = Jsoup.parse(rawHtml, baseUrl)
         return doc.select(".search-results .item").mapNotNull { item ->
             val link = item.selectFirst(".title a") ?: return@mapNotNull null

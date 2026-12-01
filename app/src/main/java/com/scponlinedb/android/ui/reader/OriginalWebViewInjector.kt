@@ -3,8 +3,8 @@ package com.scponlinedb.android.ui.reader
 /**
  * Generates safe, idempotent JavaScript injected into the Original Wikidot WebView.
  * Preserves complex SCP CSS themes (Black Highlighter, Basalt, ACS, custom themes)
- * while providing luminance-aware dark adaptation, optional chrome simplification,
- * collapsible toggling, scroll sync, and live page metadata extraction.
+ * while fixing mobile grid/viewport overflow, providing luminance-aware dark adaptation,
+ * optional chrome simplification, collapsible toggling, scroll sync, and metadata extraction.
  */
 object OriginalWebViewInjector {
 
@@ -20,15 +20,15 @@ object OriginalWebViewInjector {
         return """
             (function() {
               try {
-                // Ensure mobile viewport exists without overriding custom theme viewports
-                if (!document.querySelector('meta[name="viewport"]')) {
-                  var vp = document.createElement('meta');
+                // Normalize viewport to prevent Android WebView overview zoom-out right-edge blank strips
+                var vp = document.querySelector('meta[name="viewport"]');
+                if (!vp) {
+                  vp = document.createElement('meta');
                   vp.name = 'viewport';
-                  vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0';
                   (document.head || document.documentElement).appendChild(vp);
                 }
+                vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0';
 
-                // Compute luminance of background to avoid inverting already-dark SCP themes
                 function parseRgb(str) {
                   if (!str) return null;
                   var m = str.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/i);
@@ -66,31 +66,86 @@ object OriginalWebViewInjector {
                   (document.head || document.documentElement).appendChild(styleEl);
                 }
 
-                // Clear prior inversion briefly before sampling true background color
                 styleEl.textContent = '';
                 var pageAlreadyDark = detectDarkThemePage();
                 var applyDarkInvert = ${isDarkTheme} && ${smartDarkAdapt} && !pageAlreadyDark;
 
                 var rules = [];
 
-                // Responsive mobile reading guardrails (non-destructive for complex CSS)
+                // Force strict full-width containment so BHL/Basalt/custom CSS never overflows or leaves a right blank strip
                 rules.push(
-                  'html, body { max-width: 100vw; overflow-x: hidden; -webkit-text-size-adjust: 100%; }' +
-                  '#page-content img { max-width: 100%; height: auto; }' +
-                  '#page-content table { max-width: 100%; }'
-                )
-
-                // Always drop ad slots — they never belong in a reading view and
-                // some creatives paint a large translucent block over the article.
-                rules.push(
-                  '[id^="wad-"], [id*="nitro"], [id^="google_ads"], ins.adsbygoogle, ' +
-                  '#header-extra-div-1, #header-extra-div-2, #header-extra-div-3, ' +
-                  '.wd-adunit, #ad-container, #bottom-area, #skrollr-body > .ad-slot {' +
-                  '  display: none !important;' +
+                  'html, body {' +
+                  '  width: 100% !important;' +
+                  '  max-width: 100vw !important;' +
+                  '  min-width: 0 !important;' +
+                  '  margin: 0 !important;' +
+                  '  padding: 0 !important;' +
+                  '  overflow-x: hidden !important;' +
+                  '  box-sizing: border-box !important;' +
+                  '  -webkit-text-size-adjust: 100% !important;' +
+                  '}' +
+                  '#skrollr-body, #container-wrap-wrap, #container-wrap, #container {' +
+                  '  width: 100% !important;' +
+                  '  max-width: 100vw !important;' +
+                  '  min-width: 0 !important;' +
+                  '  margin: 0 !important;' +
+                  '  padding: 0 !important;' +
+                  '  overflow-x: hidden !important;' +
+                  '  box-sizing: border-box !important;' +
+                  '  grid-template-columns: none !important;' +
+                  '}' +
+                  '#content-wrap {' +
+                  '  grid-template-columns: none !important;' +
+                  '  max-width: 100vw !important;' +
+                  '  min-width: 0 !important;' +
+                  '  overflow-x: hidden !important;' +
+                  '  box-sizing: border-box !important;' +
+                  '}' +
+                  '#main-content {' +
+                  '  max-width: 100% !important;' +
+                  '  min-width: 0 !important;' +
+                  '  box-sizing: border-box !important;' +
+                  '  overflow-x: hidden !important;' +
+                  '}' +
+                  '#page-content {' +
+                  '  width: 100% !important;' +
+                  '  max-width: 100% !important;' +
+                  '  min-width: 0 !important;' +
+                  '  margin-left: 0 !important;' +
+                  '  margin-right: 0 !important;' +
+                  '  box-sizing: border-box !important;' +
+                  '  overflow-wrap: break-word !important;' +
+                  '  word-wrap: break-word !important;' +
+                  '}' +
+                  '#page-content *:not(table):not(thead):not(tbody):not(tr):not(td):not(th):not(pre):not(code) {' +
+                  '  max-width: 100% !important;' +
+                  '  min-width: 0 !important;' +
+                  '  box-sizing: border-box !important;' +
+                  '}' +
+                  '.anom-bar-container, .anom-bar, .anom-bar > *, .bottom-box, .top-box, .text-part, ' +
+                  '.scp-image-block, .blockquote, blockquote, .code, .yui-navset {' +
+                  '  max-width: 100% !important;' +
+                  '  min-width: 0 !important;' +
+                  '  margin-left: 0 !important;' +
+                  '  margin-right: 0 !important;' +
+                  '  left: auto !important;' +
+                  '  right: auto !important;' +
+                  '  box-sizing: border-box !important;' +
+                  '}' +
+                  '#page-content img {' +
+                  '  max-width: 100% !important;' +
+                  '  height: auto !important;' +
+                  '}' +
+                  '#page-content video, #page-content canvas, #page-content svg, #page-content iframe {' +
+                  '  max-width: 100% !important;' +
+                  '}' +
+                  '#page-content pre, #page-content table {' +
+                  '  display: block;' +
+                  '  max-width: 100% !important;' +
+                  '  overflow-x: auto !important;' +
                   '}'
                 );
 
-                // Gentle font-size scaling only when user moves off default 16sp
                 if (${safeFont} !== 16) {
                   rules.push(
                     '#page-content p, #page-content li, #page-content blockquote {' +
@@ -100,32 +155,40 @@ object OriginalWebViewInjector {
                   );
                 }
 
-                // Optional chrome simplification (keeps rating & page-options usable for logged-in accounts!)
                 if (${simplifyChrome}) {
                   rules.push(
-                    '#header, #side-bar, #footer, #license-area, #navi-bar, #navi-bar-shadow, ' +
-                    '.wd-adunit, #footer-bar, #extrac-div-1, #extrac-div-2, #extrac-div-3, ' +
-                    '#top-bar, #search-top-box {' +
+                    '#header, #side-bar, #footer, #license-area, #navi-bar, #navi-bar-shadow, .close-menu, ' +
+                    '.wd-adunit, [id^="wad-"], [id*="nitro"], #footer-bar, ' +
+                    '#extrac-div-1, #extrac-div-2, #extrac-div-3, #header-extra-div-1, #header-extra-div-2, #header-extra-div-3 {' +
                     '  display: none !important;' +
+                    '  pointer-events: none !important;' +
                     '}' +
-                    // Sigma-9 (SCP-CN 默认主题) 的 #container-wrap 顶部带一条深色装饰带：
-                    // 网页版靠 #content-wrap 的上外边距把正文推到深色带下方，而我们把外边距
-                    // 归零后正文正好压在深色带上，浅色下看起来像"半透明黑块盖住正文"，
-                    // 深色反色后又变成浅粉色脏块。这里直接把该装饰图去掉。
-                    (pageAlreadyDark ? '' : '#container-wrap { background-image: none !important; }') +
                     '#content-wrap {' +
-                    '  margin: 0 auto !important;' +
-                    '  padding: 12px 14px 48px !important;' +
+                    '  display: block !important;' +
+                    '  margin: 0 !important;' +
+                    '  padding: 8px 10px 48px !important;' +
                     '  width: 100% !important;' +
-                    '  max-width: 100% !important;' +
+                    '  max-width: 100vw !important;' +
+                    '  min-height: 0 !important;' +
                     '  box-sizing: border-box !important;' +
                     '}' +
                     '#main-content {' +
-                    '  margin: 0 auto !important;' +
+                    '  display: block !important;' +
+                    '  margin: 0 !important;' +
                     '  padding: 0 !important;' +
                     '  width: 100% !important;' +
                     '  max-width: 100% !important;' +
+                    '  float: none !important;' +
+                    '  left: 0 !important;' +
+                    '  right: 0 !important;' +
+                    '  box-sizing: border-box !important;' +
                     '}'
+                  );
+                }
+
+                if (!pageAlreadyDark && ${simplifyChrome}) {
+                  rules.push(
+                    'body, #container-wrap, #container-wrap-wrap { background-image: none !important; background-color: #ffffff !important; }'
                   );
                 }
 
@@ -135,7 +198,7 @@ object OriginalWebViewInjector {
                     '  filter: invert(0.90) hue-rotate(180deg) !important;' +
                     '  background-color: #0e1013 !important;' +
                     '}' +
-                    'img, video, canvas, iframe, picture, svg {' +
+                    'img, video, canvas, iframe, svg:not(svg svg) {' +
                     '  filter: invert(1) hue-rotate(180deg) !important;' +
                     '}'
                   );
@@ -143,7 +206,56 @@ object OriginalWebViewInjector {
 
                 styleEl.textContent = rules.join('\n');
 
-                // Report live page metadata to Android container
+                // Ensure embedded/lazy/hotlink images load cleanly inside Android WebView
+                (function fixImages() {
+                  var imgs = document.querySelectorAll('img');
+                  for (var i = 0; i < imgs.length; i++) {
+                    var im = imgs[i];
+                    if (im.dataset && im.dataset.src && !im.getAttribute('src')) {
+                      im.src = im.dataset.src;
+                    }
+                    try { im.loading = 'eager'; } catch (_) {}
+                    try { im.referrerPolicy = 'no-referrer'; } catch (_) {}
+                    if (!im.__scpErrBound) {
+                      im.__scpErrBound = true;
+                      im.addEventListener('error', function() {
+                        if (this.__scpRetried) return;
+                        this.__scpRetried = true;
+                        var cur = this.getAttribute('src') || '';
+                        if (cur.indexOf('http://') === 0) {
+                          this.src = 'https://' + cur.substring(7);
+                        } else if (cur.indexOf('https://') === 0 && cur.indexOf('wdfiles.com') >= 0) {
+                          this.referrerPolicy = 'no-referrer';
+                          var sep = cur.indexOf('?') >= 0 ? '&' : '?';
+                          this.src = cur + sep + '_scp_retry=1';
+                        }
+                      });
+                    }
+                  }
+                })();
+
+                // Clamp only overflowing normal-flow blocks without stretching positioned overlays/buttons
+                (function clampOverflow() {
+                  var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+                  if (vw <= 0) return;
+                  var nodes = document.querySelectorAll('#main-content, #page-content, #page-content > *, #page-content div, #page-content blockquote');
+                  for (var k = 0; k < nodes.length; k++) {
+                    var el = nodes[k];
+                    if (el.tagName === 'TABLE' || el.tagName === 'PRE') continue;
+                    var pos = window.getComputedStyle(el).position;
+                    if (pos === 'fixed' || pos === 'absolute') continue;
+                    var rect = el.getBoundingClientRect();
+                    if (rect.width > vw + 1 || rect.right > vw + 1) {
+                      el.style.setProperty('max-width', '100%', 'important');
+                      el.style.setProperty('margin-left', '0', 'important');
+                      el.style.setProperty('margin-right', '0', 'important');
+                      el.style.setProperty('left', 'auto', 'important');
+                      el.style.setProperty('right', 'auto', 'important');
+                      el.style.setProperty('box-sizing', 'border-box', 'important');
+                    }
+                  }
+                })();
+
                 if (window.ScpNativeBridge && window.ScpNativeBridge.onPageMeta) {
                   var titleEl = document.querySelector('#page-title');
                   var title = titleEl ? titleEl.textContent.trim() : document.title.replace(/\s*-\s*SCP.*$/i, '').trim();
@@ -156,7 +268,6 @@ object OriginalWebViewInjector {
                   window.ScpNativeBridge.onPageMeta(title || '', rating, pageAlreadyDark);
                 }
 
-                // Install single scroll progress listener
                 if (!window.__scpScrollBound) {
                   window.__scpScrollBound = true;
                   var scrollTimer = null;

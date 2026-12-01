@@ -5,9 +5,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.scponlinedb.android.data.model.ActiveRenderMode
 import com.scponlinedb.android.data.model.AppSettings
-import com.scponlinedb.android.data.model.BranchRegistry
+import com.scponlinedb.android.data.model.OriginBranch
 import com.scponlinedb.android.data.model.ReadingEnginePreference
 import com.scponlinedb.android.data.model.ScpArticle
+import com.scponlinedb.android.data.model.SiteRegistry
 import com.scponlinedb.android.data.network.ScpHtmlParser
 import com.scponlinedb.android.data.prefs.SettingsRepository
 import com.scponlinedb.android.data.repository.ScpRepository
@@ -21,7 +22,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class ReaderUiState(
-    val site: String = "cn",
+    val site: String = SiteRegistry.ZH_CN.id,
     val slug: String = "scp-173",
     val url: String = "",
     val title: String = "",
@@ -37,7 +38,10 @@ data class ReaderUiState(
     val savedScrollRatio: Float = 0f,
     val collapsiblesExpanded: Boolean = false,
     val snackbarMessage: String? = null
-)
+) {
+    val originBranch: OriginBranch
+        get() = OriginBranch.detectFromSlug(slug, site)
+}
 
 class ReaderViewModel(
     initialSite: String,
@@ -51,7 +55,7 @@ class ReaderViewModel(
 
     private val _uiState = MutableStateFlow(
         ReaderUiState(
-            site = initialSite.lowercase(),
+            site = SiteRegistry.normalizeSiteId(initialSite),
             slug = ScpHtmlParser.normalizeSlug(initialSlug),
             title = initialSlug.uppercase()
         )
@@ -71,7 +75,7 @@ class ReaderViewModel(
         forceOnline: Boolean = false,
         overrideMode: ActiveRenderMode? = null
     ) {
-        val targetSite = site.lowercase()
+        val targetSite = SiteRegistry.normalizeSiteId(site)
         val cleanSlug = ScpHtmlParser.normalizeSlug(slug)
         val curSettings = settings.value
         val targetUrl = "${curSettings.baseUrlFor(targetSite)}/$cleanSlug"
@@ -146,8 +150,10 @@ class ReaderViewModel(
                     )
                 }
             } catch (e: Exception) {
-                if (curSettings.readingEngine == ReadingEnginePreference.ORIGINAL_CSS || overrideMode == ActiveRenderMode.ORIGINAL) {
-                    // Allow original WebView to still attempt direct load
+                if (curSettings.readingEngine == ReadingEnginePreference.ORIGINAL_CSS ||
+                    overrideMode == ActiveRenderMode.ORIGINAL ||
+                    targetSite == SiteRegistry.RU.id
+                ) {
                     _uiState.update {
                         it.copy(
                             activeMode = ActiveRenderMode.ORIGINAL,
@@ -181,8 +187,9 @@ class ReaderViewModel(
     }
 
     fun switchBranchParallel() {
-        val other = BranchRegistry.otherBranch(_uiState.value.site).id
-        openArticle(other, _uiState.value.slug, overrideMode = _uiState.value.activeMode)
+        val st = _uiState.value
+        val target = SiteRegistry.parallelTargetSite(st.site, st.slug)
+        openArticle(target.id, st.slug, overrideMode = st.activeMode)
     }
 
     fun refreshOnline() {

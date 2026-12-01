@@ -86,6 +86,7 @@ fun WikidotLoginScreen(
 
     Scaffold(
         containerColor = palette.bgApp,
+        contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         topBar = {
             Column(
                 modifier = Modifier
@@ -114,7 +115,7 @@ fun WikidotLoginScreen(
                             color = palette.inkPrimary
                         )
                         Text(
-                            text = "官方加密登录 · 主站/中分共享会话 · 客户端不存储密码",
+                            text = "官方加密登录 · 全球 Wikidot 分部共享会话 · 不存储密码",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.inkMuted
                         )

@@ -1,11 +1,12 @@
 package com.scponlinedb.android.data.network
 
 import com.scponlinedb.android.data.model.AppSettings
-import com.scponlinedb.android.data.model.BranchRegistry
 import com.scponlinedb.android.data.model.ConnectivityResult
+import com.scponlinedb.android.data.model.OriginBranch
 import com.scponlinedb.android.data.model.ScpArticle
 import com.scponlinedb.android.data.model.SearchPageItem
 import com.scponlinedb.android.data.model.SeriesCatalog
+import com.scponlinedb.android.data.model.SiteRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -86,13 +87,13 @@ class ScpApiClient(
 
     suspend fun fetchArticle(siteId: String, rawSlug: String, settings: AppSettings): ScpArticle =
         withContext(Dispatchers.IO) {
-            val branch = BranchRegistry.get(siteId)
+            val site = SiteRegistry.get(siteId)
             val slug = ScpHtmlParser.normalizeSlug(rawSlug)
-            val url = "${settings.baseUrlFor(branch.id)}/$slug"
+            val url = "${settings.baseUrlFor(site.id)}/$slug"
             val (code, html) = fetchRawHtml(url)
             val parsed = ScpHtmlParser.parseArticleHtml(
                 rawHtml = html,
-                site = branch.id,
+                site = site.id,
                 slug = slug,
                 url = url,
                 settings = settings
@@ -102,16 +103,16 @@ class ScpApiClient(
 
     suspend fun fetchSeriesCatalog(siteId: String, seriesSlug: String, settings: AppSettings): SeriesCatalog =
         withContext(Dispatchers.IO) {
-            val branch = BranchRegistry.get(siteId)
+            val site = SiteRegistry.get(siteId)
             val slug = ScpHtmlParser.normalizeSlug(seriesSlug)
-            val url = "${settings.baseUrlFor(branch.id)}/$slug"
+            val url = "${settings.baseUrlFor(site.id)}/$slug"
             val (code, html) = fetchRawHtml(url)
             if (code !in 200..299) {
                 throw IOException("HTTP $code")
             }
-            val (title, items) = ScpHtmlParser.parseSeriesCatalogHtml(html, branch.id, slug, settings)
+            val (title, items) = ScpHtmlParser.parseSeriesCatalogHtml(html, site.id, slug, settings)
             SeriesCatalog(
-                site = branch.id,
+                site = site.id,
                 seriesSlug = slug,
                 title = title,
                 items = items,
@@ -152,7 +153,7 @@ class ScpApiClient(
     private fun mapCromNode(node: JsonObject, fallbackSite: String, settings: AppSettings): SearchPageItem {
         val url = node["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val detected = ScpHtmlParser.detectSiteFromUrl(url, settings)
-        val site = detected?.first ?: fallbackSite
+        val site = detected?.first ?: SiteRegistry.normalizeSiteId(fallbackSite)
         val slug = detected?.second ?: ScpHtmlParser.normalizeSlug(url)
         val info = node["wikidotInfo"] as? JsonObject
         val altTitles = node["alternateTitles"] as? JsonArray
@@ -173,40 +174,42 @@ class ScpApiClient(
     }
 
     suspend fun searchPages(siteId: String, keyword: String, settings: AppSettings): List<SearchPageItem> {
-        val branch = BranchRegistry.get(siteId)
+        val site = SiteRegistry.get(siteId)
         val q = keyword.trim()
         if (q.isEmpty()) return emptyList()
 
-        val cromResult = runCatching {
-            val data = cromQuery(
-                query = """
-                    query Search(${'$'}q: String!, ${'$'}urls: [String!]) {
-                      searchPages(query: ${'$'}q, filter: { anyBaseUrl: ${'$'}urls }) {
-                        url
-                        wikidotInfo { title rating tags createdAt }
-                        alternateTitles { title }
-                      }
-                    }
-                """.trimIndent(),
-                variables = buildJsonObject {
-                    put("q", q)
-                    put("urls", JsonArray(listOf(JsonPrimitive(branch.cromBaseUrl))))
-                },
-                settings = settings
-            )
-            (data["searchPages"] as? JsonArray)
-                ?.map { mapCromNode(it.jsonObject, branch.id, settings) }
-                .orEmpty()
-        }.getOrNull()
+        val cromBase = site.cromBaseUrl
+        if (cromBase != null) {
+            val cromResult = runCatching {
+                val data = cromQuery(
+                    query = """
+                        query Search(${'$'}q: String!, ${'$'}urls: [String!]) {
+                          searchPages(query: ${'$'}q, filter: { anyBaseUrl: ${'$'}urls }) {
+                            url
+                            wikidotInfo { title rating tags createdAt }
+                            alternateTitles { title }
+                          }
+                        }
+                    """.trimIndent(),
+                    variables = buildJsonObject {
+                        put("q", q)
+                        put("urls", JsonArray(listOf(JsonPrimitive(cromBase))))
+                    },
+                    settings = settings
+                )
+                (data["searchPages"] as? JsonArray)
+                    ?.map { mapCromNode(it.jsonObject, site.id, settings) }
+                    .orEmpty()
+            }.getOrNull()
 
-        if (!cromResult.isNullOrEmpty()) return cromResult
+            if (!cromResult.isNullOrEmpty()) return cromResult
+        }
 
-        // Fallback to Wikidot site search
         return runCatching {
             val encoded = URLEncoder.encode(q, "UTF-8")
-            val url = "${settings.baseUrlFor(branch.id)}/search:site/q/$encoded"
+            val url = "${settings.baseUrlFor(site.id)}/search:site/q/$encoded"
             val (_, html) = fetchRawHtml(url)
-            ScpHtmlParser.parseWikidotSearchFallback(html, branch.id, settings)
+            ScpHtmlParser.parseWikidotSearchFallback(html, site.id, settings)
         }.getOrDefault(emptyList())
     }
 
@@ -216,7 +219,8 @@ class ScpApiClient(
         limit: Int = 30,
         settings: AppSettings
     ): List<SearchPageItem> {
-        val branch = BranchRegistry.get(siteId)
+        val site = SiteRegistry.get(siteId)
+        val cromBase = site.cromBaseUrl ?: return emptyList()
         val cleanTag = tag.trim().lowercase()
         if (cleanTag.isEmpty()) return emptyList()
         val data = cromQuery(
@@ -238,7 +242,7 @@ class ScpApiClient(
                 }
             """.trimIndent(),
             variables = buildJsonObject {
-                put("prefix", "${branch.cromBaseUrl}/")
+                put("prefix", "$cromBase/")
                 put("tag", cleanTag)
                 put("first", limit)
             },
@@ -246,7 +250,7 @@ class ScpApiClient(
         )
         val edges = data["pages"]?.jsonObject?.get("edges") as? JsonArray ?: return emptyList()
         return edges.mapNotNull { edge ->
-            edge.jsonObject["node"]?.jsonObject?.let { mapCromNode(it, branch.id, settings) }
+            edge.jsonObject["node"]?.jsonObject?.let { mapCromNode(it, site.id, settings) }
         }
     }
 
@@ -255,41 +259,47 @@ class ScpApiClient(
         category: String = "scp",
         settings: AppSettings
     ): SearchPageItem {
-        val branch = BranchRegistry.get(siteId)
-        val key = if (category == "cn-original") "original" else category
-        val tags = branch.tagMap[key] ?: listOf("scp")
+        val site = SiteRegistry.get(siteId)
+        val tags = site.tagMap[category] ?: listOf("scp")
+        val cromBase = site.cromBaseUrl
 
-        val cromRandom = runCatching {
-            val data = cromQuery(
-                query = """
-                    query Random(${'$'}urls: [String!], ${'$'}tags: [String!]) {
-                      randomPage(filter: { anyBaseUrl: ${'$'}urls, allTags: ${'$'}tags }) {
-                        page {
-                          url
-                          wikidotInfo { title rating tags createdAt }
-                          alternateTitles { title }
+        if (cromBase != null) {
+            val cromRandom = runCatching {
+                val data = cromQuery(
+                    query = """
+                        query Random(${'$'}urls: [String!], ${'$'}tags: [String!]) {
+                          randomPage(filter: { anyBaseUrl: ${'$'}urls, allTags: ${'$'}tags }) {
+                            page {
+                              url
+                              wikidotInfo { title rating tags createdAt }
+                              alternateTitles { title }
+                            }
+                          }
                         }
-                      }
-                    }
-                """.trimIndent(),
-                variables = buildJsonObject {
-                    put("urls", JsonArray(listOf(JsonPrimitive(branch.cromBaseUrl))))
-                    put("tags", JsonArray(tags.map { JsonPrimitive(it) }))
-                },
-                settings = settings
-            )
-            data["randomPage"]?.jsonObject?.get("page")?.jsonObject?.let {
-                mapCromNode(it, branch.id, settings)
-            }
-        }.getOrNull()
+                    """.trimIndent(),
+                    variables = buildJsonObject {
+                        put("urls", JsonArray(listOf(JsonPrimitive(cromBase))))
+                        put("tags", JsonArray(tags.map { JsonPrimitive(it) }))
+                    },
+                    settings = settings
+                )
+                data["randomPage"]?.jsonObject?.get("page")?.jsonObject?.let {
+                    mapCromNode(it, site.id, settings)
+                }
+            }.getOrNull()
 
-        if (cromRandom != null) return cromRandom
+            if (cromRandom != null) return cromRandom
+        }
 
-        val num = Random.nextInt(2, 7000)
+        val num = Random.nextInt(2, 3000)
         val padded = if (num < 1000) num.toString().padStart(3, '0') else num.toString()
-        val slug = if (key == "original" && branch.id == "cn") "scp-cn-$padded" else "scp-$padded"
+        val slug = when {
+            category == "cn-original" -> "scp-cn-$padded"
+            site.primaryOrigin.suffixCode != null -> "scp-$padded-${site.primaryOrigin.suffixCode}"
+            else -> "scp-$padded"
+        }
         return SearchPageItem(
-            site = branch.id,
+            site = site.id,
             slug = slug,
             title = slug.uppercase(),
             subtitle = "",
@@ -305,8 +315,14 @@ class ScpApiClient(
         limit: Int = 20,
         settings: AppSettings
     ): List<SearchPageItem> {
-        val branch = BranchRegistry.get(siteId)
+        val site = SiteRegistry.get(siteId)
+        val cromBase = site.cromBaseUrl ?: return emptyList()
         val validSort = if (sortKey == "CREATED_AT") "CREATED_AT" else "RATING"
+        val effectiveTag = when {
+            tag.isNotBlank() -> tag
+            site.primaryOrigin == OriginBranch.MAIN -> "scp"
+            else -> "scp"
+        }
         val data = cromQuery(
             query = """
                 query Discover(${'$'}prefix: String!, ${'$'}tag: String!, ${'$'}first: Int!) {
@@ -326,22 +342,31 @@ class ScpApiClient(
                 }
             """.trimIndent(),
             variables = buildJsonObject {
-                put("prefix", "${branch.cromBaseUrl}/")
-                put("tag", tag)
+                put("prefix", "$cromBase/")
+                put("tag", effectiveTag)
                 put("first", limit)
             },
             settings = settings
         )
         val edges = data["pages"]?.jsonObject?.get("edges") as? JsonArray ?: return emptyList()
         return edges.mapNotNull { edge ->
-            edge.jsonObject["node"]?.jsonObject?.let { mapCromNode(it, branch.id, settings) }
+            edge.jsonObject["node"]?.jsonObject?.let { mapCromNode(it, site.id, settings) }
         }
     }
 
     suspend fun testConnectivity(settings: AppSettings): List<ConnectivityResult> = coroutineScope {
-        val branchJobs = BranchRegistry.list().map { branch ->
+        val testSites = listOf(
+            SiteRegistry.ZH_CN,
+            SiteRegistry.EN,
+            SiteRegistry.JP,
+            SiteRegistry.DE,
+            SiteRegistry.FR,
+            SiteRegistry.KO,
+            SiteRegistry.INT
+        )
+        val branchJobs = testSites.map { site ->
             async(Dispatchers.IO) {
-                val url = "${settings.baseUrlFor(branch.id)}/scp-173"
+                val url = "${settings.baseUrlFor(site.id)}/"
                 val start = System.currentTimeMillis()
                 try {
                     val req = Request.Builder()
@@ -351,9 +376,9 @@ class ScpApiClient(
                         .build()
                     okHttpClient.newCall(req).execute().use { res ->
                         ConnectivityResult(
-                            key = branch.id,
-                            name = branch.displayName,
-                            code = branch.code,
+                            key = site.id,
+                            name = site.displayName,
+                            code = site.shortBadge,
                             url = url,
                             ok = res.isSuccessful || res.code in 300..399,
                             statusCode = res.code,
@@ -362,9 +387,9 @@ class ScpApiClient(
                     }
                 } catch (e: Exception) {
                     ConnectivityResult(
-                        key = branch.id,
-                        name = branch.displayName,
-                        code = branch.code,
+                        key = site.id,
+                        name = site.displayName,
+                        code = site.shortBadge,
                         url = url,
                         ok = false,
                         statusCode = 0,
@@ -381,7 +406,7 @@ class ScpApiClient(
                 val req = Request.Builder()
                     .url(url)
                     .header("User-Agent", USER_AGENT)
-                    .post("""{"query":"{ sites { shortName } }"}""".toRequestBody(JSON_MEDIA_TYPE))
+                    .post("""{"query":"{ pages(first: 1) { edges { node { url } } } }"}""".toRequestBody(JSON_MEDIA_TYPE))
                     .build()
                 okHttpClient.newCall(req).execute().use { res ->
                     ConnectivityResult(

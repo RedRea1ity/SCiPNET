@@ -1,5 +1,6 @@
 package com.scponlinedb.android.data.network
 
+import com.scponlinedb.android.data.model.SiteRegistry
 import com.scponlinedb.android.data.model.WikidotAuthState
 import com.scponlinedb.android.data.prefs.SettingsRepository
 import kotlinx.coroutines.Dispatchers
@@ -9,9 +10,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
 /**
- * Manages unified Wikidot authentication across CN and EN branches using WebView's
- * persistent CookieManager bridged into OkHttp. Credentials are entered directly on
- * official wikidot.com pages and never read or stored by the app.
+ * Manages unified Wikidot authentication across all Wikidot-hosted SCP sites
+ * (中文站 / EN主站 / JP / DE / FR / KO / ZH-TR / INT etc.) using WebView's persistent
+ * CookieManager bridged into OkHttp.
  */
 class WikidotAuthManager(
     private val apiClient: ScpApiClient,
@@ -40,10 +41,12 @@ class WikidotAuthManager(
         }
 
         val settings = settingsRepository.current()
+        val activeUrl = "${settings.baseUrlFor(settings.activeSite)}/"
         val probeUrls = listOf(
-            "${settings.baseUrlFor(settings.activeSite)}/",
+            activeUrl,
+            "${settings.baseUrlFor(SiteRegistry.ZH_CN.id)}/",
             "https://scp-wiki.wikidot.com/"
-        ).distinct()
+        ).filter { it.contains("wikidot.com", ignoreCase = true) }.distinct()
 
         for (url in probeUrls) {
             val parsed = runCatching {

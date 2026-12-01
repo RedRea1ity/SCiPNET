@@ -16,31 +16,32 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.FindInPage
-import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Public
@@ -57,7 +58,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -80,6 +80,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -92,12 +94,13 @@ import androidx.webkit.WebSettingsCompat
 import com.scponlinedb.android.BuildConfig
 import com.scponlinedb.android.data.model.ActiveRenderMode
 import com.scponlinedb.android.data.model.AppSettings
-import com.scponlinedb.android.data.model.BranchRegistry
+import com.scponlinedb.android.data.model.SiteRegistry
 import com.scponlinedb.android.data.network.ScpApiClient
 import com.scponlinedb.android.data.network.ScpHtmlParser
-import com.scponlinedb.android.ui.components.BranchTagBadge
 import com.scponlinedb.android.ui.components.DossierMessageBox
+import com.scponlinedb.android.ui.components.OriginBranchBadge
 import com.scponlinedb.android.ui.components.RatingBadge
+import com.scponlinedb.android.ui.components.SiteBadge
 import com.scponlinedb.android.ui.theme.LocalScpPalette
 import com.scponlinedb.android.ui.theme.isDarkThemeResolved
 import kotlin.math.roundToInt
@@ -108,6 +111,7 @@ fun ReaderScreen(
     viewModel: ReaderViewModel,
     assetLoader: WebViewAssetLoader,
     onNavigateBack: () -> Unit,
+    onNavigateToArticle: (site: String, slug: String) -> Unit,
     onOpenTagSearch: (site: String, tag: String) -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -144,6 +148,7 @@ fun ReaderScreen(
 
     Scaffold(
         containerColor = palette.bgApp,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             Column(
@@ -155,7 +160,7 @@ fun ReaderScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(50.dp)
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -168,7 +173,9 @@ fun ReaderScreen(
                     }
 
                     Column(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 6.dp),
                         verticalArrangement = Arrangement.Center
                     ) {
                         Text(
@@ -180,21 +187,14 @@ fun ReaderScreen(
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            BranchTagBadge(code = state.site)
-                            Text(
-                                text = "/${state.slug}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.inkMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            SiteBadge(siteId = state.site)
+                            OriginBranchBadge(origin = state.originBranch)
                             state.rating?.let { RatingBadge(rating = it) }
                         }
                     }
 
-                    // Toggle Original CSS vs Clean Reader mode
                     ModeTogglePill(
                         activeMode = state.activeMode,
                         onToggle = { nextMode -> viewModel.switchMode(nextMode) }
@@ -209,7 +209,7 @@ fun ReaderScreen(
                     }
                 }
 
-                // Secondary compact dossier action strip
+                // Clean, non-wrapping action strip: concise chips on left, icon actions on right
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -218,7 +218,13 @@ fun ReaderScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         CompactBarAction(
                             icon = if (state.isFavorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                             label = if (state.isFavorite) "已藏" else "收藏",
@@ -231,15 +237,16 @@ fun ReaderScreen(
                             tint = if (state.isCached) palette.statusGreen else palette.inkSecondary,
                             onClick = { viewModel.toggleOfflineCache() }
                         )
+                        val parallelSite = SiteRegistry.parallelTargetSite(state.site, state.slug)
                         CompactBarAction(
                             icon = Icons.Default.SwapHoriz,
-                            label = "${state.site.uppercase()}⇄${BranchRegistry.otherBranch(state.site).code}",
+                            label = parallelSite.shortBadge,
                             tint = palette.inkSecondary,
                             onClick = { viewModel.switchBranchParallel() }
                         )
                         CompactBarAction(
                             icon = if (state.collapsiblesExpanded) Icons.Default.UnfoldLess else Icons.Default.UnfoldMore,
-                            label = if (state.collapsiblesExpanded) "全收起" else "全展开",
+                            label = if (state.collapsiblesExpanded) "收起" else "展开",
                             tint = palette.inkSecondary,
                             onClick = {
                                 val expand = viewModel.toggleCollapsiblesExpanded()
@@ -250,27 +257,31 @@ fun ReaderScreen(
                             }
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         if (state.article?.toc?.isNotEmpty() == true && state.activeMode == ActiveRenderMode.CLEAN) {
-                            CompactBarAction(
-                                icon = Icons.Default.FormatListBulleted,
-                                label = "大纲",
+                            CompactIconAction(
+                                icon = Icons.AutoMirrored.Filled.FormatListBulleted,
+                                contentDescription = "大纲",
                                 tint = palette.inkSecondary,
                                 onClick = { showTocSheet = true }
                             )
                         }
-                        CompactBarAction(
+                        CompactIconAction(
                             icon = Icons.Default.FindInPage,
-                            label = "查找",
+                            contentDescription = "页内查找",
                             tint = if (showFindBar) palette.crimson else palette.inkSecondary,
                             onClick = {
                                 showFindBar = !showFindBar
                                 if (!showFindBar) webViewRef?.clearMatches()
                             }
                         )
-                        CompactBarAction(
+                        CompactIconAction(
                             icon = Icons.Default.Refresh,
-                            label = "刷新",
+                            contentDescription = "刷新",
                             tint = palette.inkSecondary,
                             onClick = {
                                 if (state.activeMode == ActiveRenderMode.ORIGINAL) {
@@ -355,12 +366,12 @@ fun ReaderScreen(
                 }
 
                 state.article?.notFound == true && state.activeMode == ActiveRenderMode.CLEAN -> {
-                    val other = BranchRegistry.otherBranch(state.site)
+                    val other = SiteRegistry.parallelTargetSite(state.site, state.slug)
                     Box(modifier = Modifier.padding(16.dp)) {
                         DossierMessageBox(
                             title = "档案尚未归档 / 404",
-                            message = "当前分部 (${state.site.uppercase()}) 未找到 /${state.slug}。",
-                            primaryLabel = "切换至 ${other.displayName} 查找",
+                            message = "当前站点 (${SiteRegistry.get(state.site).displayName}) 未找到 /${state.slug}。",
+                            primaryLabel = "前往 ${other.displayName} 查找",
                             onPrimaryClick = { viewModel.switchBranchParallel() },
                             secondaryLabel = "以原版网页打开",
                             onSecondaryClick = { viewModel.switchMode(ActiveRenderMode.ORIGINAL) }
@@ -382,7 +393,7 @@ fun ReaderScreen(
                         onWebViewReady = { webViewRef = it },
                         onProgressChanged = { webProgress = it },
                         onOpenInternalArticle = { nextSite, nextSlug ->
-                            viewModel.openArticle(nextSite, nextSlug)
+                            onNavigateToArticle(nextSite, nextSlug)
                         },
                         onSwitchToOriginal = {
                             viewModel.switchMode(ActiveRenderMode.ORIGINAL)
@@ -501,6 +512,7 @@ private fun ReaderWebViewHost(
     onScrollProgress: (Float) -> Unit,
     onOpenExternalUrl: (String) -> Unit
 ) {
+    val palette = LocalScpPalette.current
     val lastRenderKey = remember { mutableStateOf("") }
     val bridgeHolder = remember { mutableStateOf<NativeBridgeCallbacks?>(null) }
 
@@ -538,6 +550,7 @@ private fun ReaderWebViewHost(
         settings.fontSizeSp,
         settings.lineHeight
     ) {
+        createdWebView?.setBackgroundColor(palette.bgApp.toArgb())
         if (activeMode == ActiveRenderMode.ORIGINAL) {
             createdWebView?.evaluateJavascript(
                 OriginalWebViewInjector.buildEnhancementScript(
@@ -561,24 +574,27 @@ private fun ReaderWebViewHost(
 
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                setBackgroundColor(palette.bgApp.toArgb())
 
                 settings.let { _ ->
                     this.settings.javaScriptEnabled = true
                     this.settings.domStorageEnabled = true
                     this.settings.databaseEnabled = true
-                    this.settings.useWideViewPort = true
-                    this.settings.loadWithOverviewMode = true
+                    this.settings.loadsImagesAutomatically = true
+                    this.settings.blockNetworkImage = false
+                    this.settings.allowContentAccess = true
+                    this.settings.allowFileAccess = true
+                    this.settings.useWideViewPort = false
+                    this.settings.loadWithOverviewMode = false
                     this.settings.builtInZoomControls = true
                     this.settings.displayZoomControls = false
-                    this.settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    this.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                     this.settings.userAgentString = ScpApiClient.USER_AGENT
                     this.settings.mediaPlaybackRequiresUserGesture = false
                     // 关闭 WebView 自带的算法压暗：深色适配由注入层按背景亮度统一处理，
                     // 否则 Android 13+ 会二次反色，复杂主题的配色会彻底走形。
                     if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
                         WebSettingsCompat.setAlgorithmicDarkeningAllowed(this.settings, false)
-                    } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
-                        WebSettingsCompat.setForceDark(this.settings, WebSettingsCompat.FORCE_DARK_OFF)
                     }
                 }
                 if (BuildConfig.DEBUG) {
@@ -639,6 +655,9 @@ private fun ReaderWebViewHost(
                     val targetUrl = request?.url?.toString() ?: return false
                     if (targetUrl.startsWith("javascript:", ignoreCase = true)) return false
 
+                    // Never hijack sub-frame / iframe widget navigations (e.g. Wikidot [[html]] or styleFrame)
+                    if (request?.isForMainFrame == false) return false
+
                     // Allow Wikidot authentication, forum, AJAX & popup flows inside Original WebView directly
                     if (activeMode == ActiveRenderMode.ORIGINAL &&
                         (targetUrl.contains("wikidot.com/default--flow", ignoreCase = true) ||
@@ -650,14 +669,25 @@ private fun ReaderWebViewHost(
 
                     val detected = ScpHtmlParser.detectSiteFromUrl(targetUrl, settings)
                     if (detected != null && !detected.second.startsWith("local--files/")) {
+                        val baseSlug = slug.substringBefore('/')
+                        val nextSlug = detected.second
+                        val nextBase = nextSlug.substringBefore('/')
+
+                        // Keep multi-part sub-page & offset flows (e.g. scp-cn-2000/offset/1) inside live Original WebView
+                        if (activeMode == ActiveRenderMode.ORIGINAL &&
+                            detected.first == site &&
+                            (nextSlug == slug || nextBase == baseSlug ||
+                                nextSlug.contains("/offset/") || nextSlug.contains("/norender/"))
+                        ) {
+                            return false
+                        }
+
                         if (activeMode == ActiveRenderMode.CLEAN) {
-                            onOpenInternalArticle(detected.first, detected.second)
+                            onOpenInternalArticle(detected.first, nextSlug)
                             return true
                         }
-                        // In Original Mode, let WebView navigate directly for same-branch interactive flows
-                        // while still supporting cross-page history tracking
-                        if (detected.first != site || detected.second != slug) {
-                            onOpenInternalArticle(detected.first, detected.second)
+                        if (detected.first != site || nextSlug != slug) {
+                            onOpenInternalArticle(detected.first, nextSlug)
                             return true
                         }
                         return false
@@ -672,9 +702,8 @@ private fun ReaderWebViewHost(
                     return false
                 }
 
-                override fun onPageFinished(view: WebView?, finishedUrl: String?) {
-                    super.onPageFinished(view, finishedUrl)
-                    onProgressChanged(100)
+                override fun onPageCommitVisible(view: WebView?, committedUrl: String?) {
+                    super.onPageCommitVisible(view, committedUrl)
                     if (view != null && activeMode == ActiveRenderMode.ORIGINAL) {
                         view.evaluateJavascript(
                             OriginalWebViewInjector.buildEnhancementScript(
@@ -686,6 +715,22 @@ private fun ReaderWebViewHost(
                             ),
                             null
                         )
+                    }
+                }
+
+                override fun onPageFinished(view: WebView?, finishedUrl: String?) {
+                    super.onPageFinished(view, finishedUrl)
+                    onProgressChanged(100)
+                    if (view != null && activeMode == ActiveRenderMode.ORIGINAL) {
+                        val script = OriginalWebViewInjector.buildEnhancementScript(
+                            isDarkTheme = isDark,
+                            smartDarkAdapt = settings.originalSmartDarkAdapt,
+                            simplifyChrome = settings.originalSimplifyChrome,
+                            fontSizeSp = settings.fontSizeSp,
+                            lineHeight = settings.lineHeight
+                        )
+                        view.evaluateJavascript(script, null)
+                        view.postDelayed({ view.evaluateJavascript(script, null) }, 450L)
                     }
                     if (view != null && savedScrollRatio > 0.03f) {
                         view.postDelayed({
@@ -803,7 +848,7 @@ private fun CompactBarAction(
         modifier = Modifier
             .clip(RoundedCornerShape(3.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 5.dp),
+            .padding(horizontal = 7.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
@@ -811,8 +856,28 @@ private fun CompactBarAction(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            softWrap = false,
             color = tint
         )
+    }
+}
+
+@Composable
+private fun CompactIconAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -829,27 +894,43 @@ private fun FindInPageBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(palette.bgElevated)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            placeholder = { Text("页内检索...", style = MaterialTheme.typography.bodySmall) },
-            singleLine = true,
-            modifier = Modifier.weight(1f),
-            textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.inkPrimary)
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(34.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(palette.bgInput)
+                .border(1.dp, palette.border, RoundedCornerShape(4.dp))
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            if (query.isEmpty()) {
+                Text("页内检索...", style = MaterialTheme.typography.bodySmall, color = palette.inkMuted)
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                cursorBrush = SolidColor(palette.crimson),
+                textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.inkPrimary),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        CompactIconAction(Icons.Default.KeyboardArrowUp, "上一个", palette.inkPrimary, onPrev)
+        CompactIconAction(Icons.Default.KeyboardArrowDown, "下一个", palette.inkPrimary, onNext)
+        Text(
+            text = "关闭",
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.crimson,
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .clickable(onClick = onClose)
+                .padding(horizontal = 6.dp, vertical = 6.dp)
         )
-        IconButton(onClick = onPrev) {
-            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "上一个", tint = palette.inkPrimary)
-        }
-        IconButton(onClick = onNext) {
-            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "下一个", tint = palette.inkPrimary)
-        }
-        TextButton(onClick = onClose) {
-            Text("关闭", color = palette.crimson)
-        }
     }
 }
 

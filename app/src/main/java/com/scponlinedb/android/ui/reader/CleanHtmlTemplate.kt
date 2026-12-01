@@ -294,7 +294,8 @@ object CleanHtmlTemplate {
       $breadcrumbsHtml
       <h1 class="doc-title">${esc(article.title)}</h1>
       <div class="meta-row">
-        <span class="pill branch">${esc(article.site.uppercase())}</span>
+        <span class="pill branch">${esc(com.scponlinedb.android.data.model.SiteRegistry.get(article.site).shortBadge)}</span>
+        <span class="pill">${esc(article.originBranch.shortLabel)}</span>
         <span class="pill">/${esc(article.slug)}</span>
         $ratingHtml
         $cacheBadgeHtml
@@ -311,6 +312,41 @@ object CleanHtmlTemplate {
 <script>
 (function() {
   // Initialize YUI tab panels
+  document.querySelectorAll('.reader-body img').forEach(function(im) {
+    im.referrerPolicy = 'no-referrer';
+    im.loading = 'eager';
+    im.addEventListener('error', function() {
+      if (this.__scpRetried) return;
+      this.__scpRetried = true;
+      var cur = this.getAttribute('src') || '';
+      if (cur.indexOf('http://') === 0) {
+        this.src = 'https://' + cur.substring(7);
+      }
+    });
+  });
+
+  if (${isDark}) {
+    document.querySelectorAll('.reader-body [style]').forEach(function(el) {
+      var bg = window.getComputedStyle(el).backgroundColor;
+      var m = bg && bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/i);
+      if (!m) return;
+      var a = m[4] !== undefined ? parseFloat(m[4]) : 1;
+      if (a < 0.25) return;
+      var bgLum = (0.299 * parseInt(m[1], 10) + 0.587 * parseInt(m[2], 10) + 0.114 * parseInt(m[3], 10)) / 255;
+      if (bgLum > 0.55) {
+        var fg = window.getComputedStyle(el).color;
+        var fm = fg && fg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
+        var fgLum = fm ? (0.299 * parseInt(fm[1], 10) + 0.587 * parseInt(fm[2], 10) + 0.114 * parseInt(fm[3], 10)) / 255 : 1;
+        if (fgLum > 0.45) {
+          el.style.color = '#1B1C20';
+          el.querySelectorAll('*').forEach(function(ch) {
+            if (!ch.style.color) ch.style.color = '#1B1C20';
+          });
+        }
+      }
+    });
+  }
+
   document.querySelectorAll('.yui-navset').forEach(function(navset) {
     var lis = Array.from(navset.querySelectorAll(':scope > .yui-nav > li'));
     var panels = Array.from(navset.querySelectorAll(':scope > .yui-content > div'));

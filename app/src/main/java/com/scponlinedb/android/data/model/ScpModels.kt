@@ -29,7 +29,7 @@ enum class ActiveRenderMode {
 }
 
 data class AppSettings(
-    val activeSite: String = "cn",
+    val activeSite: String = SiteRegistry.ZH_CN.id,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val readingEngine: ReadingEnginePreference = ReadingEnginePreference.SMART_AUTO,
     val fontSizeSp: Int = 16,
@@ -37,17 +37,18 @@ data class AppSettings(
     val originalSimplifyChrome: Boolean = true,
     val originalSmartDarkAdapt: Boolean = true,
     val autoCacheOnRead: Boolean = false,
-    val cnBaseUrl: String = BranchRegistry.CN.defaultBaseUrl,
-    val enBaseUrl: String = BranchRegistry.EN.defaultBaseUrl,
+    val zhCnBaseUrl: String = SiteRegistry.ZH_CN.defaultBaseUrl,
+    val enBaseUrl: String = SiteRegistry.EN.defaultBaseUrl,
     val cromApiUrl: String = "https://api.crom.avn.sh/graphql"
 ) {
     fun baseUrlFor(siteId: String): String {
-        val raw = when (siteId.lowercase()) {
-            "cn" -> cnBaseUrl
-            "en" -> enBaseUrl
-            else -> BranchRegistry.get(siteId).defaultBaseUrl
+        val normalized = SiteRegistry.normalizeSiteId(siteId)
+        val raw = when (normalized) {
+            SiteRegistry.ZH_CN.id -> zhCnBaseUrl
+            SiteRegistry.EN.id -> enBaseUrl
+            else -> SiteRegistry.get(normalized).defaultBaseUrl
         }
-        return raw.trim().trimEnd('/').ifEmpty { BranchRegistry.get(siteId).defaultBaseUrl }
+        return raw.trim().trimEnd('/').ifEmpty { SiteRegistry.get(normalized).defaultBaseUrl }
     }
 }
 
@@ -84,7 +85,10 @@ data class ScpArticle(
     val fromCache: Boolean = false,
     val isCached: Boolean = false,
     val offlineFallback: Boolean = false
-)
+) {
+    val originBranch: OriginBranch
+        get() = OriginBranch.detectFromSlug(slug, site)
+}
 
 @Serializable
 data class CatalogEntry(
@@ -94,7 +98,10 @@ data class CatalogEntry(
     val subtitle: String,
     val section: String,
     val unwritten: Boolean
-)
+) {
+    val originBranch: OriginBranch
+        get() = OriginBranch.detectFromSlug(slug, site)
+}
 
 data class SeriesCatalog(
     val site: String,
@@ -112,7 +119,10 @@ data class SearchPageItem(
     val rating: Int?,
     val tags: List<String>,
     val createdAt: String? = null
-)
+) {
+    val originBranch: OriginBranch
+        get() = OriginBranch.detectFromSlug(slug, site)
+}
 
 data class WikidotAuthState(
     val loggedIn: Boolean = false,
@@ -137,7 +147,7 @@ data class ConnectivityResult(
 
 data class BatchDownloadState(
     val running: Boolean = false,
-    val site: String = "cn",
+    val site: String = SiteRegistry.ZH_CN.id,
     val seriesSlug: String = "",
     val total: Int = 0,
     val done: Int = 0,

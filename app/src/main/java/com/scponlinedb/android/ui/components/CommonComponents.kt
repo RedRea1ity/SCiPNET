@@ -31,26 +31,68 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.scponlinedb.android.data.model.OriginBranch
+import com.scponlinedb.android.data.model.SiteRegistry
 import com.scponlinedb.android.ui.theme.LocalScpPalette
 
+/**
+ * Displays the Reading Wiki Site badge (e.g. 中文站, EN主站, JP原站, RU原站, DE原站).
+ */
 @Composable
-fun BranchTagBadge(
-    code: String,
+fun SiteBadge(
+    siteId: String,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalScpPalette.current
+    val site = SiteRegistry.get(siteId)
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(3.dp))
             .background(palette.crimsonSoft)
             .border(1.dp, palette.crimson.copy(alpha = 0.45f), RoundedCornerShape(3.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .padding(horizontal = 5.dp, vertical = 2.dp)
     ) {
         Text(
-            text = code.uppercase(),
+            text = site.shortBadge,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
             color = palette.crimson
+        )
+    }
+}
+
+/**
+ * Displays the Origin Branch badge (e.g. 主站, 中分原创, 日分, 俄分, 德分)
+ * cleanly separated from which language wiki is hosting the translation.
+ */
+@Composable
+fun OriginBranchBadge(
+    origin: OriginBranch,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalScpPalette.current
+    val accent = when (origin) {
+        OriginBranch.CN -> palette.clearanceAmber
+        OriginBranch.MAIN -> palette.inkSecondary
+        else -> palette.statusGreen
+    }
+    val bg = when (origin) {
+        OriginBranch.CN -> palette.clearanceAmberSoft
+        OriginBranch.MAIN -> palette.bgElevated
+        else -> palette.statusGreenSoft
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(3.dp))
+            .background(bg)
+            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(3.dp))
+            .padding(horizontal = 5.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = origin.shortLabel,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = accent
         )
     }
 }
@@ -157,6 +199,7 @@ fun DossierItemRow(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalScpPalette.current
+    val origin = OriginBranch.detectFromSlug(slug, site)
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -174,9 +217,10 @@ fun DossierItemRow(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                BranchTagBadge(code = site)
+                SiteBadge(siteId = site)
+                OriginBranchBadge(origin = origin)
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
@@ -221,11 +265,11 @@ fun DossierItemRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    tags.take(5).forEach { tag ->
+                    tags.take(3).forEach { tag ->
                         Text(
                             text = "#$tag",
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.inkSecondary,
+                            color = palette.inkMuted,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(3.dp))
                                 .background(palette.bgElevated)
