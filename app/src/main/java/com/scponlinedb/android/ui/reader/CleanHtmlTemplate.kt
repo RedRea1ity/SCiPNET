@@ -1,0 +1,420 @@
+package com.scponlinedb.android.ui.reader
+
+import com.scponlinedb.android.data.model.ScpArticle
+import com.scponlinedb.android.ui.theme.DarkScpPalette
+import com.scponlinedb.android.ui.theme.LightScpPalette
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+
+/**
+ * Generates self-contained archival HTML for Clean Reader Mode with full dark/light
+ * RAISA styling, interactive collapsibles, YUI tabsets, footnote jumps, and native bridge hooks.
+ */
+object CleanHtmlTemplate {
+
+    private fun Color.toCssHex(): String = String.format("#%06X", 0xFFFFFF and this.toArgb())
+
+    private fun esc(text: String): String = text
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+
+    fun render(
+        article: ScpArticle,
+        isDark: Boolean,
+        fontSizeSp: Int,
+        lineHeight: Float
+    ): String {
+        val p = if (isDark) DarkScpPalette else LightScpPalette
+        val bgApp = p.bgApp.toCssHex()
+        val bgSurface = p.bgSurface.toCssHex()
+        val bgElevated = p.bgElevated.toCssHex()
+        val border = p.border.toCssHex()
+        val borderStrong = p.borderStrong.toCssHex()
+        val ink = p.inkPrimary.toCssHex()
+        val inkSec = p.inkSecondary.toCssHex()
+        val inkMuted = p.inkMuted.toCssHex()
+        val crimson = p.crimson.toCssHex()
+        val green = p.statusGreen.toCssHex()
+        val crimsonSoft = if (isDark) "rgba(214, 50, 63, 0.16)" else "rgba(158, 20, 32, 0.09)"
+        val greenSoft = if (isDark) "rgba(54, 163, 96, 0.16)" else "rgba(27, 122, 67, 0.10)"
+
+        val breadcrumbsHtml = if (article.breadcrumbs.isNotEmpty()) {
+            val links = article.breadcrumbs.joinToString(" <span class=\"sep\">/</span> ") { b ->
+                """<a href="javascript:;" data-scp-site="${esc(b.site)}" data-scp-slug="${esc(b.slug)}">${esc(b.text)}</a>"""
+            }
+            """<nav class="breadcrumbs">$links</nav>"""
+        } else ""
+
+        val ratingHtml = article.rating?.let { r ->
+            val sign = if (r >= 0) "+$r" else "$r"
+            """<span class="pill rating">评分 $sign</span>"""
+        } ?: ""
+
+        val cacheBadgeHtml = when {
+            article.fromCache -> """<span class="pill cached">离线档案</span>"""
+            article.isCached -> """<span class="pill cached">已缓存</span>"""
+            else -> ""
+        }
+
+        val tagsHtml = if (article.tags.isNotEmpty()) {
+            val chips = article.tags.joinToString("") { tag ->
+                """<button type="button" class="tag-chip" data-tag="${esc(tag)}">#${esc(tag)}</button>"""
+            }
+            """<div class="tags-row">$chips</div>"""
+        } else ""
+
+        val complexCssBanner = if (article.hasComplexCss) {
+            """
+            <div class="complex-banner">
+              <div class="complex-banner-text">
+                <strong>检测到复杂版式 / 交互组件</strong>
+                <span>该条目包含自定义 CSS 主题、ACS 分级栏或内嵌脚本模块，建议使用原版渲染引擎查看完整效果。</span>
+              </div>
+              <button type="button" class="switch-btn" data-action="switch-original">切换原版渲染</button>
+            </div>
+            """.trimIndent()
+        } else ""
+
+        return """
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0" />
+<title>${esc(article.title)}</title>
+<style>
+  :root {
+    --bg: $bgApp;
+    --surface: $bgSurface;
+    --elevated: $bgElevated;
+    --border: $border;
+    --border-strong: $borderStrong;
+    --ink: $ink;
+    --ink-sec: $inkSec;
+    --ink-muted: $inkMuted;
+    --crimson: $crimson;
+    --crimson-soft: $crimsonSoft;
+    --green: $green;
+    --green-soft: $greenSoft;
+    --font-size: ${fontSizeSp}px;
+    --line-height: $lineHeight;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Noto Sans CJK SC", "PingFang SC", sans-serif;
+    font-size: var(--font-size);
+    line-height: var(--line-height);
+    -webkit-font-smoothing: antialiased;
+    word-break: break-word;
+  }
+  article.dossier {
+    max-width: 780px;
+    margin: 0 auto;
+    padding: 18px 16px 88px;
+  }
+  header.dossier-header {
+    border-top: 3px solid var(--crimson);
+    border-bottom: 1px solid var(--border-strong);
+    padding: 14px 0 14px;
+    margin-bottom: 20px;
+  }
+  .breadcrumbs {
+    font-size: 12px;
+    color: var(--ink-muted);
+    margin-bottom: 8px;
+    line-height: 1.5;
+  }
+  .breadcrumbs a { color: var(--ink-sec); text-decoration: none; }
+  .breadcrumbs .sep { margin: 0 3px; opacity: 0.6; }
+  h1.doc-title {
+    margin: 0 0 10px;
+    font-size: 1.55em;
+    line-height: 1.28;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+  .meta-row {
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    font-size: 11.5px;
+  }
+  .pill {
+    padding: 2px 7px; border-radius: 3px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink-sec);
+  }
+  .pill.branch {
+    background: var(--crimson-soft);
+    border-color: var(--crimson);
+    color: var(--crimson);
+    font-weight: 700;
+  }
+  .pill.rating { color: var(--green); background: var(--green-soft); border-color: var(--green); font-weight: 700; }
+  .pill.cached { color: var(--green); border-color: var(--green); }
+  .tags-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .tag-chip {
+    padding: 3px 8px; border-radius: 3px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink-sec);
+    font-size: 11.5px;
+    font-family: ui-monospace, monospace;
+  }
+  .complex-banner {
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 12px 14px; margin-bottom: 18px;
+    border: 1px solid var(--crimson);
+    border-left: 4px solid var(--crimson);
+    border-radius: 4px;
+    background: var(--crimson-soft);
+    font-size: 13px;
+  }
+  .complex-banner-text { display: flex; flex-direction: column; gap: 3px; }
+  .complex-banner-text strong { color: var(--crimson); }
+  .complex-banner-text span { color: var(--ink-sec); font-size: 12.5px; line-height: 1.5; }
+  .switch-btn, .scp-inline-switch-btn {
+    align-self: flex-start;
+    padding: 6px 12px;
+    border: none; border-radius: 3px;
+    background: var(--crimson); color: #fff;
+    font-weight: 600; font-size: 12.5px;
+  }
+  .reader-body p { margin: 0 0 1em; }
+  .reader-body h1, .reader-body h2, .reader-body h3, .reader-body h4 {
+    margin: 1.4em 0 0.6em; line-height: 1.35; font-weight: 700; color: var(--ink);
+  }
+  .reader-body h1 { font-size: 1.35em; border-bottom: 1px solid var(--border); padding-bottom: 5px; }
+  .reader-body h2 { font-size: 1.2em; }
+  .reader-body h3 { font-size: 1.08em; }
+  .reader-body a { color: var(--crimson); text-decoration: none; border-bottom: 1px dotted var(--crimson); }
+  .reader-body hr { border: none; border-top: 1px solid var(--border-strong); margin: 22px 0; }
+  .reader-body blockquote {
+    margin: 14px 0; padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--crimson);
+    border-radius: 3px;
+    background: var(--surface);
+  }
+  .reader-body blockquote > :last-child { margin-bottom: 0; }
+  .reader-body pre, .reader-body code {
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 0.88em;
+    background: var(--surface);
+  }
+  .reader-body code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 3px; }
+  .reader-body pre { padding: 12px; overflow-x: auto; border: 1px solid var(--border); border-radius: 4px; }
+  .reader-body pre code { border: none; padding: 0; background: transparent; }
+  .reader-body img { max-width: 100%; height: auto; border-radius: 3px; }
+  .reader-body .scp-image-block {
+    margin: 16px auto; max-width: 100%;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    border-radius: 4px; overflow: hidden;
+  }
+  .reader-body .scp-image-block img { display: block; width: 100%; border-radius: 0; }
+  .reader-body .scp-image-caption {
+    padding: 8px 10px; font-size: 0.84em; text-align: center;
+    color: var(--ink-sec); border-top: 1px solid var(--border);
+  }
+  .reader-body .scp-image-caption p { margin: 0; }
+  .reader-body .collapsible-block {
+    margin: 14px 0; padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface);
+  }
+  .reader-body .collapsible-block-link {
+    display: inline-block; color: var(--crimson); font-weight: 700;
+    border-bottom: none; padding: 2px 0;
+  }
+  .reader-body .collapsible-block-unfolded-link {
+    margin-bottom: 10px; padding-bottom: 6px; border-bottom: 1px dashed var(--border);
+  }
+  .reader-body .yui-navset { margin: 16px 0; }
+  .reader-body .yui-nav {
+    list-style: none; padding: 0; margin: 0;
+    display: flex; flex-wrap: wrap; gap: 4px;
+    border-bottom: 1px solid var(--border-strong);
+  }
+  .reader-body .yui-nav li a {
+    display: block; padding: 7px 12px;
+    border: 1px solid transparent; border-bottom: none;
+    border-radius: 3px 3px 0 0;
+    color: var(--ink-sec); font-size: 0.9em;
+  }
+  .reader-body .yui-nav li a em { font-style: normal; }
+  .reader-body .yui-nav li.selected a {
+    background: var(--surface); border-color: var(--border-strong);
+    color: var(--crimson); font-weight: 700;
+  }
+  .reader-body .yui-content {
+    padding: 14px; background: var(--surface);
+    border: 1px solid var(--border-strong); border-top: none;
+    border-radius: 0 0 4px 4px;
+  }
+  .reader-body table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 0.9em; display: block; overflow-x: auto; }
+  .reader-body th, .reader-body td { border: 1px solid var(--border-strong); padding: 7px 9px; text-align: left; }
+  .reader-body th { background: var(--elevated); font-weight: 700; }
+  .reader-body .footnotes-footer {
+    margin-top: 26px; padding-top: 12px;
+    border-top: 1px solid var(--border);
+    font-size: 0.88em; color: var(--ink-sec);
+  }
+  .reader-body .footnotes-footer .title { font-weight: 700; color: var(--ink); margin-bottom: 6px; }
+  .reader-body .footer-wikiwalk-nav {
+    margin-top: 26px; padding: 10px 12px; text-align: center;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 4px; font-weight: 600;
+  }
+  .reader-body .scp-iframe-notice {
+    margin: 14px 0; padding: 12px;
+    border: 1px dashed var(--crimson); border-radius: 4px;
+    background: var(--crimson-soft);
+    display: flex; flex-direction: column; gap: 8px; font-size: 13px;
+  }
+  footer.license-footer {
+    margin-top: 32px; padding-top: 14px;
+    border-top: 1px solid var(--border);
+    font-size: 11.5px; color: var(--ink-muted);
+    font-family: ui-monospace, monospace;
+    line-height: 1.6;
+  }
+  footer.license-footer a { color: var(--ink-sec); }
+</style>
+</head>
+<body>
+  <article class="dossier">
+    <header class="dossier-header">
+      $breadcrumbsHtml
+      <h1 class="doc-title">${esc(article.title)}</h1>
+      <div class="meta-row">
+        <span class="pill branch">${esc(article.site.uppercase())}</span>
+        <span class="pill">/${esc(article.slug)}</span>
+        $ratingHtml
+        $cacheBadgeHtml
+      </div>
+      $tagsHtml
+    </header>
+    $complexCssBanner
+    <div class="reader-body">${article.cleanHtml}</div>
+    <footer class="license-footer">
+      <div>SOURCE: <a href="${esc(article.url)}">${esc(article.url)}</a></div>
+      <div>LICENSE: CC BY-SA 3.0 · SCP Foundation Wiki</div>
+    </footer>
+  </article>
+<script>
+(function() {
+  // Initialize YUI tab panels
+  document.querySelectorAll('.yui-navset').forEach(function(navset) {
+    var lis = Array.from(navset.querySelectorAll(':scope > .yui-nav > li'));
+    var panels = Array.from(navset.querySelectorAll(':scope > .yui-content > div'));
+    if (!lis.length || !panels.length) return;
+    var activeIdx = lis.findIndex(function(li) { return li.classList.contains('selected'); });
+    if (activeIdx < 0) activeIdx = 0;
+    lis.forEach(function(li, i) { li.classList.toggle('selected', i === activeIdx); });
+    panels.forEach(function(p, i) { p.style.display = i === activeIdx ? 'block' : 'none'; });
+  });
+
+  document.addEventListener('click', function(e) {
+    var switchBtn = e.target.closest('[data-action="switch-original"]');
+    if (switchBtn) {
+      e.preventDefault();
+      if (window.ScpNativeBridge) window.ScpNativeBridge.switchToOriginal();
+      return;
+    }
+
+    var tagBtn = e.target.closest('.tag-chip[data-tag]');
+    if (tagBtn) {
+      e.preventDefault();
+      if (window.ScpNativeBridge) window.ScpNativeBridge.onTagClick(tagBtn.getAttribute('data-tag'));
+      return;
+    }
+
+    // Collapsible blocks
+    var collLink = e.target.closest('.collapsible-block-link');
+    if (collLink) {
+      e.preventDefault();
+      var block = collLink.closest('.collapsible-block');
+      if (block) {
+        var folded = block.querySelector(':scope > .collapsible-block-folded');
+        var unfolded = block.querySelector(':scope > .collapsible-block-unfolded');
+        if (folded && unfolded) {
+          var isCurrentlyFolded = unfolded.style.display === 'none' || window.getComputedStyle(unfolded).display === 'none';
+          folded.style.display = isCurrentlyFolded ? 'none' : 'block';
+          unfolded.style.display = isCurrentlyFolded ? 'block' : 'none';
+        }
+      }
+      return;
+    }
+
+    // YUI tabs
+    var tabLink = e.target.closest('.yui-nav > li > a');
+    if (tabLink) {
+      e.preventDefault();
+      var li = tabLink.parentElement;
+      var navset = li.closest('.yui-navset');
+      if (navset) {
+        var lis = Array.from(navset.querySelectorAll(':scope > .yui-nav > li'));
+        var panels = Array.from(navset.querySelectorAll(':scope > .yui-content > div'));
+        var idx = lis.indexOf(li);
+        if (idx >= 0) {
+          lis.forEach(function(item, i) { item.classList.toggle('selected', i === idx); });
+          panels.forEach(function(panel, i) { panel.style.display = i === idx ? 'block' : 'none'; });
+        }
+      }
+      return;
+    }
+
+    // Footnotes
+    var fnRef = e.target.closest('a[data-footnote-target]');
+    if (fnRef) {
+      e.preventDefault();
+      var target = document.getElementById(fnRef.getAttribute('data-footnote-target'));
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    var fnBack = e.target.closest('a[data-footnote-back]');
+    if (fnBack) {
+      e.preventDefault();
+      var back = document.getElementById(fnBack.getAttribute('data-footnote-back'));
+      if (back) back.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+
+    // Internal SCP links
+    var scpLink = e.target.closest('a[data-scp-slug]');
+    if (scpLink) {
+      e.preventDefault();
+      var sSite = scpLink.getAttribute('data-scp-site') || '${esc(article.site)}';
+      var sSlug = scpLink.getAttribute('data-scp-slug');
+      if (sSlug && window.ScpNativeBridge) {
+        window.ScpNativeBridge.openInternalArticle(sSite, sSlug);
+      }
+    }
+  });
+
+  var scrollTimer = null;
+  window.addEventListener('scroll', function() {
+    if (scrollTimer) clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(function() {
+      var y = window.scrollY || document.documentElement.scrollTop || 0;
+      var maxY = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+      var ratio = Math.max(0, Math.min(1, y / maxY));
+      if (window.ScpNativeBridge && window.ScpNativeBridge.onScrollProgress) {
+        window.ScpNativeBridge.onScrollProgress(ratio);
+      }
+    }, 450);
+  }, { passive: true });
+})();
+</script>
+</body>
+</html>
+        """.trimIndent()
+    }
+}

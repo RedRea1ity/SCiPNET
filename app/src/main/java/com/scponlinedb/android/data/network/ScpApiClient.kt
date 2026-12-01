@@ -1,0 +1,412 @@
+package com.scponlinedb.android.data.network
+
+import com.scponlinedb.android.data.model.AppSettings
+import com.scponlinedb.android.data.model.BranchRegistry
+import com.scponlinedb.android.data.model.ConnectivityResult
+import com.scponlinedb.android.data.model.ScpArticle
+import com.scponlinedb.android.data.model.SearchPageItem
+import com.scponlinedb.android.data.model.SeriesCatalog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import kotlin.random.Random
+
+class ScpApiClient(
+    val cookieJar: WebViewCookieJar
+) {
+    companion object {
+        const val USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    }
+
+    val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .cookieJar(cookieJar)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    suspend fun fetchRawHtml(url: String): Pair<Int, String> = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            .get()
+            .build()
+        okHttpClient.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            response.code to body
+        }
+    }
+
+    suspend fun downloadBytes(url: String, maxBytes: Long = 12L * 1024L * 1024L): Pair<ByteArray, String>? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", USER_AGENT)
+                    .get()
+                    .build()
+                okHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use null
+                    val body = response.body ?: return@use null
+                    val contentLength = body.contentLength()
+                    if (contentLength > maxBytes) return@use null
+                    val bytes = body.bytes()
+                    if (bytes.isEmpty() || bytes.size.toLong() > maxBytes) return@use null
+                    bytes to response.header("Content-Type").orEmpty()
+                }
+            }.getOrNull()
+        }
+
+    suspend fun fetchArticle(siteId: String, rawSlug: String, settings: AppSettings): ScpArticle =
+        withContext(Dispatchers.IO) {
+            val branch = BranchRegistry.get(siteId)
+            val slug = ScpHtmlParser.normalizeSlug(rawSlug)
+            val url = "${settings.baseUrlFor(branch.id)}/$slug"
+            val (code, html) = fetchRawHtml(url)
+            val parsed = ScpHtmlParser.parseArticleHtml(
+                rawHtml = html,
+                site = branch.id,
+                slug = slug,
+                url = url,
+                settings = settings
+            )
+            if (code == 404) parsed.copy(notFound = true) else parsed
+        }
+
+    suspend fun fetchSeriesCatalog(siteId: String, seriesSlug: String, settings: AppSettings): SeriesCatalog =
+        withContext(Dispatchers.IO) {
+            val branch = BranchRegistry.get(siteId)
+            val slug = ScpHtmlParser.normalizeSlug(seriesSlug)
+            val url = "${settings.baseUrlFor(branch.id)}/$slug"
+            val (code, html) = fetchRawHtml(url)
+            if (code !in 200..299) {
+                throw IOException("HTTP $code")
+            }
+            val (title, items) = ScpHtmlParser.parseSeriesCatalogHtml(html, branch.id, slug, settings)
+            SeriesCatalog(
+                site = branch.id,
+                seriesSlug = slug,
+                title = title,
+                items = items,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+
+    private suspend fun cromQuery(
+        query: String,
+        variables: JsonObject,
+        settings: AppSettings
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("query", query)
+            put("variables", variables)
+        }.toString()
+        val request = Request.Builder()
+            .url(settings.cromApiUrl)
+            .header("User-Agent", USER_AGENT)
+            .header("Content-Type", "application/json")
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        okHttpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("Crom API HTTP ${response.code}")
+            }
+            val raw = response.body?.string().orEmpty()
+            val root = json.parseToJsonElement(raw).jsonObject
+            val errors = root["errors"]?.jsonArray
+            if (errors != null && errors.isNotEmpty()) {
+                val msg = errors.first().jsonObject["message"]?.jsonPrimitive?.contentOrNull ?: "Crom GraphQL error"
+                throw IOException(msg)
+            }
+            root["data"]?.jsonObject ?: throw IOException("Empty Crom data")
+        }
+    }
+
+    private fun mapCromNode(node: JsonObject, fallbackSite: String, settings: AppSettings): SearchPageItem {
+        val url = node["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val detected = ScpHtmlParser.detectSiteFromUrl(url, settings)
+        val site = detected?.first ?: fallbackSite
+        val slug = detected?.second ?: ScpHtmlParser.normalizeSlug(url)
+        val info = node["wikidotInfo"] as? JsonObject
+        val altTitles = node["alternateTitles"] as? JsonArray
+        val altTitle = altTitles?.firstOrNull()?.jsonObject?.get("title")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val tags = (info?.get("tags") as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            ?.filter { !it.startsWith("_") && !it.startsWith("crom:") }
+            .orEmpty()
+        return SearchPageItem(
+            site = site,
+            slug = slug,
+            title = info?.get("title")?.jsonPrimitive?.contentOrNull?.ifBlank { null } ?: slug.uppercase(),
+            subtitle = altTitle,
+            rating = info?.get("rating")?.jsonPrimitive?.intOrNull,
+            tags = tags,
+            createdAt = info?.get("createdAt")?.jsonPrimitive?.contentOrNull
+        )
+    }
+
+    suspend fun searchPages(siteId: String, keyword: String, settings: AppSettings): List<SearchPageItem> {
+        val branch = BranchRegistry.get(siteId)
+        val q = keyword.trim()
+        if (q.isEmpty()) return emptyList()
+
+        val cromResult = runCatching {
+            val data = cromQuery(
+                query = """
+                    query Search(${'$'}q: String!, ${'$'}urls: [String!]) {
+                      searchPages(query: ${'$'}q, filter: { anyBaseUrl: ${'$'}urls }) {
+                        url
+                        wikidotInfo { title rating tags createdAt }
+                        alternateTitles { title }
+                      }
+                    }
+                """.trimIndent(),
+                variables = buildJsonObject {
+                    put("q", q)
+                    put("urls", JsonArray(listOf(JsonPrimitive(branch.cromBaseUrl))))
+                },
+                settings = settings
+            )
+            (data["searchPages"] as? JsonArray)
+                ?.map { mapCromNode(it.jsonObject, branch.id, settings) }
+                .orEmpty()
+        }.getOrNull()
+
+        if (!cromResult.isNullOrEmpty()) return cromResult
+
+        // Fallback to Wikidot site search
+        return runCatching {
+            val encoded = URLEncoder.encode(q, "UTF-8")
+            val url = "${settings.baseUrlFor(branch.id)}/search:site/q/$encoded"
+            val (_, html) = fetchRawHtml(url)
+            ScpHtmlParser.parseWikidotSearchFallback(html, branch.id, settings)
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun searchByTag(
+        siteId: String,
+        tag: String,
+        limit: Int = 30,
+        settings: AppSettings
+    ): List<SearchPageItem> {
+        val branch = BranchRegistry.get(siteId)
+        val cleanTag = tag.trim().lowercase()
+        if (cleanTag.isEmpty()) return emptyList()
+        val data = cromQuery(
+            query = """
+                query ByTag(${'$'}prefix: String!, ${'$'}tag: String!, ${'$'}first: Int!) {
+                  pages(
+                    first: ${'$'}first,
+                    sort: { key: RATING, order: DESC },
+                    filter: { url: { startsWith: ${'$'}prefix }, wikidotInfo: { tags: { eq: ${'$'}tag } } }
+                  ) {
+                    edges {
+                      node {
+                        url
+                        wikidotInfo { title rating tags createdAt }
+                        alternateTitles { title }
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+            variables = buildJsonObject {
+                put("prefix", "${branch.cromBaseUrl}/")
+                put("tag", cleanTag)
+                put("first", limit)
+            },
+            settings = settings
+        )
+        val edges = data["pages"]?.jsonObject?.get("edges") as? JsonArray ?: return emptyList()
+        return edges.mapNotNull { edge ->
+            edge.jsonObject["node"]?.jsonObject?.let { mapCromNode(it, branch.id, settings) }
+        }
+    }
+
+    suspend fun getRandomPage(
+        siteId: String,
+        category: String = "scp",
+        settings: AppSettings
+    ): SearchPageItem {
+        val branch = BranchRegistry.get(siteId)
+        val key = if (category == "cn-original") "original" else category
+        val tags = branch.tagMap[key] ?: listOf("scp")
+
+        val cromRandom = runCatching {
+            val data = cromQuery(
+                query = """
+                    query Random(${'$'}urls: [String!], ${'$'}tags: [String!]) {
+                      randomPage(filter: { anyBaseUrl: ${'$'}urls, allTags: ${'$'}tags }) {
+                        page {
+                          url
+                          wikidotInfo { title rating tags createdAt }
+                          alternateTitles { title }
+                        }
+                      }
+                    }
+                """.trimIndent(),
+                variables = buildJsonObject {
+                    put("urls", JsonArray(listOf(JsonPrimitive(branch.cromBaseUrl))))
+                    put("tags", JsonArray(tags.map { JsonPrimitive(it) }))
+                },
+                settings = settings
+            )
+            data["randomPage"]?.jsonObject?.get("page")?.jsonObject?.let {
+                mapCromNode(it, branch.id, settings)
+            }
+        }.getOrNull()
+
+        if (cromRandom != null) return cromRandom
+
+        val num = Random.nextInt(2, 7000)
+        val padded = if (num < 1000) num.toString().padStart(3, '0') else num.toString()
+        val slug = if (key == "original" && branch.id == "cn") "scp-cn-$padded" else "scp-$padded"
+        return SearchPageItem(
+            site = branch.id,
+            slug = slug,
+            title = slug.uppercase(),
+            subtitle = "",
+            rating = null,
+            tags = tags
+        )
+    }
+
+    suspend fun getDiscoverPages(
+        siteId: String,
+        sortKey: String = "RATING",
+        tag: String = "scp",
+        limit: Int = 20,
+        settings: AppSettings
+    ): List<SearchPageItem> {
+        val branch = BranchRegistry.get(siteId)
+        val validSort = if (sortKey == "CREATED_AT") "CREATED_AT" else "RATING"
+        val data = cromQuery(
+            query = """
+                query Discover(${'$'}prefix: String!, ${'$'}tag: String!, ${'$'}first: Int!) {
+                  pages(
+                    first: ${'$'}first,
+                    sort: { key: $validSort, order: DESC },
+                    filter: { url: { startsWith: ${'$'}prefix }, wikidotInfo: { tags: { eq: ${'$'}tag } } }
+                  ) {
+                    edges {
+                      node {
+                        url
+                        wikidotInfo { title rating tags createdAt }
+                        alternateTitles { title }
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+            variables = buildJsonObject {
+                put("prefix", "${branch.cromBaseUrl}/")
+                put("tag", tag)
+                put("first", limit)
+            },
+            settings = settings
+        )
+        val edges = data["pages"]?.jsonObject?.get("edges") as? JsonArray ?: return emptyList()
+        return edges.mapNotNull { edge ->
+            edge.jsonObject["node"]?.jsonObject?.let { mapCromNode(it, branch.id, settings) }
+        }
+    }
+
+    suspend fun testConnectivity(settings: AppSettings): List<ConnectivityResult> = coroutineScope {
+        val branchJobs = BranchRegistry.list().map { branch ->
+            async(Dispatchers.IO) {
+                val url = "${settings.baseUrlFor(branch.id)}/scp-173"
+                val start = System.currentTimeMillis()
+                try {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", USER_AGENT)
+                        .head()
+                        .build()
+                    okHttpClient.newCall(req).execute().use { res ->
+                        ConnectivityResult(
+                            key = branch.id,
+                            name = branch.displayName,
+                            code = branch.code,
+                            url = url,
+                            ok = res.isSuccessful || res.code in 300..399,
+                            statusCode = res.code,
+                            latencyMs = System.currentTimeMillis() - start
+                        )
+                    }
+                } catch (e: Exception) {
+                    ConnectivityResult(
+                        key = branch.id,
+                        name = branch.displayName,
+                        code = branch.code,
+                        url = url,
+                        ok = false,
+                        statusCode = 0,
+                        latencyMs = System.currentTimeMillis() - start,
+                        error = e.message ?: e.javaClass.simpleName
+                    )
+                }
+            }
+        }
+        val cromJob = async(Dispatchers.IO) {
+            val url = settings.cromApiUrl
+            val start = System.currentTimeMillis()
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", USER_AGENT)
+                    .post("""{"query":"{ sites { shortName } }"}""".toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                okHttpClient.newCall(req).execute().use { res ->
+                    ConnectivityResult(
+                        key = "crom",
+                        name = "Crom GraphQL API",
+                        code = "API",
+                        url = url,
+                        ok = res.isSuccessful,
+                        statusCode = res.code,
+                        latencyMs = System.currentTimeMillis() - start
+                    )
+                }
+            } catch (e: Exception) {
+                ConnectivityResult(
+                    key = "crom",
+                    name = "Crom GraphQL API",
+                    code = "API",
+                    url = url,
+                    ok = false,
+                    statusCode = 0,
+                    latencyMs = System.currentTimeMillis() - start,
+                    error = e.message ?: e.javaClass.simpleName
+                )
+            }
+        }
+        (branchJobs + cromJob).awaitAll()
+    }
+}

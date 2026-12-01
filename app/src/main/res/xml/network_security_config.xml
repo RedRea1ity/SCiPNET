@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Default strict HTTPS with system trust anchors only -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <!-- Scoped cleartext allowance strictly for legacy SCP Wiki / Wikidot media & theme imports -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">wikidot.com</domain>
+        <domain includeSubdomains="true">wdfiles.com</domain>
+        <domain includeSubdomains="true">scp-wiki-cn.org</domain>
+        <domain includeSubdomains="true">scpwiki.com</domain>
+        <domain includeSubdomains="true">cloudfront.net</domain>
+    </domain-config>
+</network-security-config>
