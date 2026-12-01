@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +29,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LocalOffer
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -37,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -54,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.scponlinedb.android.data.model.SiteRegistry
 import com.scponlinedb.android.ui.components.DossierItemRow
@@ -62,7 +69,7 @@ import com.scponlinedb.android.ui.components.ScpEmblem
 import com.scponlinedb.android.ui.components.SectionRuleHeader
 import com.scponlinedb.android.ui.theme.LocalScpPalette
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
@@ -77,6 +84,7 @@ fun HomeScreen(
     val palette = LocalScpPalette.current
     val activeSite = SiteRegistry.get(settings.activeSite)
     var showSitePicker by remember { mutableStateOf(false) }
+    var showTagCenter by remember { mutableStateOf(false) }
 
     LaunchedEffect(pendingTagFilter) {
         if (pendingTagFilter != null) {
@@ -257,9 +265,11 @@ fun HomeScreen(
                                 onValueChange = { viewModel.onQueryChange(it) },
                                 placeholder = {
                                     Text(
-                                        text = "173 / CN-001 / 040-JP / 1001-RU / 001-DE / 关键词",
+                                        text = "编号(173/CN-001)、关键词或 #标签",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = palette.inkMuted
+                                        color = palette.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 },
                                 leadingIcon = {
@@ -307,6 +317,55 @@ fun HomeScreen(
                             }
                         }
 
+                        // Tag Center direct links right below search bar
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(palette.crimsonSoft)
+                                    .border(1.dp, palette.crimson, RoundedCornerShape(4.dp))
+                                    .clickable {
+                                        showTagCenter = true
+                                        viewModel.loadSiteTags()
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.LocalOffer,
+                                    contentDescription = null,
+                                    tint = palette.crimson,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "标签中心 / 组合筛选",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.crimson
+                                )
+                            }
+
+                            TagCenterUrlChip(
+                                label = "官方标签指导",
+                                onClick = { onOpenArticle(activeSite.id, "tag-guide") }
+                            )
+                            TagCenterUrlChip(
+                                label = "官方标签搜索",
+                                onClick = { onOpenArticle(activeSite.id, "tag-search") }
+                            )
+                            TagCenterUrlChip(
+                                label = "全站标签云",
+                                onClick = { onOpenArticle(activeSite.id, "system:page-tags-list") }
+                            )
+                        }
+
                         // Quick random actions
                         Row(
                             modifier = Modifier
@@ -344,7 +403,7 @@ fun HomeScreen(
                             }
                         }
 
-                        // Quick tags
+                        // Expanded quick tags
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -352,7 +411,7 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             activeSite.quickTags.forEach { qt ->
-                                val selected = state.activeTag == qt.tag
+                                val selected = state.activeTags.any { it.equals(qt.tag, ignoreCase = true) }
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(3.dp))
@@ -381,7 +440,11 @@ fun HomeScreen(
             if (state.searching || state.searchResults != null || state.searchError != null) {
                 item {
                     SectionRuleHeader(
-                        title = if (state.activeTag != null) "标签检索：#${state.activeTag}" else "检索结果",
+                        title = if (state.activeTags.isNotEmpty()) {
+                            "标签检索：${state.activeTags.joinToString(" + ") { "#$it" }}"
+                        } else {
+                            "检索结果"
+                        },
                         trailing = {
                             Text(
                                 text = "返回榜单",
@@ -391,6 +454,60 @@ fun HomeScreen(
                             )
                         }
                     )
+                }
+
+                if (state.activeTags.isNotEmpty()) {
+                    item {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            state.activeTags.forEach { tag ->
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(palette.crimsonSoft)
+                                        .border(1.dp, palette.crimson, RoundedCornerShape(3.dp))
+                                        .clickable { viewModel.removeActiveTag(tag) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "#$tag",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.crimson
+                                    )
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "移除标签",
+                                        tint = palette.crimson,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(palette.bgSurface)
+                                    .border(1.dp, palette.border, RoundedCornerShape(3.dp))
+                                    .clickable {
+                                        showTagCenter = true
+                                        viewModel.loadSiteTags()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "+ 叠加/更换标签",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.inkSecondary
+                                )
+                            }
+                        }
+                    }
                 }
 
                 when {
@@ -580,6 +697,311 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    if (showTagCenter) {
+        ModalBottomSheet(
+            onDismissRequest = { showTagCenter = false },
+            containerColor = palette.bgSurface,
+            shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
+        ) {
+            var filterInput by remember { mutableStateOf("") }
+            var selectedTags by remember(state.activeTags) { mutableStateOf(state.activeTags) }
+
+            val filteredTags = remember(state.siteTags, activeSite.quickTags, filterInput) {
+                val baseList = if (state.siteTags.isNotEmpty()) {
+                    state.siteTags.map { it.tag }
+                } else {
+                    activeSite.quickTags.map { it.tag }
+                }
+                val q = filterInput.trim().trimStart('#').lowercase()
+                val matches = if (q.isEmpty()) baseList else baseList.filter { it.contains(q) }
+                matches.take(160)
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${activeSite.shortBadge} · 标签中心 (Tag Center)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.inkPrimary
+                        )
+                        Text(
+                            text = if (state.siteTags.isNotEmpty()) {
+                                "已同步全站 ${state.siteTags.size} 个标签 · 支持多标签精准组合"
+                            } else {
+                                "支持模糊过滤全站标签、多标签组合检索或直达官方标签页"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.inkMuted
+                        )
+                    }
+                    IconButton(onClick = { viewModel.loadSiteTags(forceRefresh = true) }) {
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = "刷新标签库",
+                            tint = palette.inkSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                // Official Wiki Tag Center pages
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TagCenterUrlChip(
+                        label = "打开 /tag-guide (标签指导)",
+                        onClick = {
+                            showTagCenter = false
+                            onOpenArticle(activeSite.id, "tag-guide")
+                        }
+                    )
+                    TagCenterUrlChip(
+                        label = "打开 /tag-search (官方搜索)",
+                        onClick = {
+                            showTagCenter = false
+                            onOpenArticle(activeSite.id, "tag-search")
+                        }
+                    )
+                    TagCenterUrlChip(
+                        label = "打开 /system:page-tags-list",
+                        onClick = {
+                            showTagCenter = false
+                            onOpenArticle(activeSite.id, "system:page-tags-list")
+                        }
+                    )
+                }
+
+                OutlinedTextField(
+                    value = filterInput,
+                    onValueChange = { filterInput = it },
+                    placeholder = {
+                        Text(
+                            text = "搜索任意标签（如：逆模因、奇术、120站、深红之王）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            tint = palette.inkMuted,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        if (filterInput.isNotEmpty()) {
+                            IconButton(onClick = { filterInput = "" }) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "清空",
+                                    tint = palette.inkMuted,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = palette.crimson,
+                        unfocusedBorderColor = palette.border,
+                        focusedContainerColor = palette.bgInput,
+                        unfocusedContainerColor = palette.bgInput,
+                        focusedTextColor = palette.inkPrimary,
+                        unfocusedTextColor = palette.inkPrimary
+                    ),
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Selected tags bar
+                if (selectedTags.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            selectedTags.forEach { tag ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(palette.crimson)
+                                        .clickable { selectedTags = selectedTags - tag }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "#$tag ×",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                showTagCenter = false
+                                viewModel.searchByTags(activeSite.id, selectedTags)
+                            },
+                            shape = RoundedCornerShape(4.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.crimson),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("检索 (${selectedTags.size})", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                } else {
+                    val customCandidate = filterInput.trim().trimStart('#').lowercase()
+                    if (customCandidate.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                showTagCenter = false
+                                viewModel.searchByTag(activeSite.id, customCandidate)
+                            },
+                            shape = RoundedCornerShape(4.dp),
+                            border = BorderStroke(1.dp, palette.crimson),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "直接检索标签 #$customCandidate",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.crimson
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = palette.border)
+
+                when {
+                    state.siteTagsLoading && state.siteTags.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(color = palette.crimson, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
+                                Text(
+                                    text = "正在同步 ${activeSite.displayName} 全站标签云...",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.inkMuted
+                                )
+                            }
+                        }
+                    }
+
+                    state.siteTagsError != null && state.siteTags.isEmpty() -> {
+                        DossierMessageBox(
+                            title = "全站标签拉取失败",
+                            message = state.siteTagsError ?: "无法连接 /system:page-tags，仍可使用下方预设或手动输入 #标签 检索。",
+                            primaryLabel = "重试同步",
+                            onPrimaryClick = { viewModel.loadSiteTags(forceRefresh = true) }
+                        )
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(270.dp)
+                        ) {
+                            item {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    filteredTags.forEach { tag ->
+                                        val isPicked = selectedTags.contains(tag)
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(if (isPicked) palette.crimsonSoft else palette.bgApp)
+                                                .border(
+                                                    1.dp,
+                                                    if (isPicked) palette.crimson else palette.border,
+                                                    RoundedCornerShape(3.dp)
+                                                )
+                                                .clickable {
+                                                    selectedTags = if (isPicked) {
+                                                        selectedTags - tag
+                                                    } else if (selectedTags.size < 6) {
+                                                        selectedTags + tag
+                                                    } else {
+                                                        selectedTags
+                                                    }
+                                                }
+                                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                        ) {
+                                            Text(
+                                                text = "#$tag",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isPicked) palette.crimson else palette.inkPrimary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TagCenterUrlChip(label: String, onClick: () -> Unit) {
+    val palette = LocalScpPalette.current
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(palette.bgApp)
+            .border(1.dp, palette.border, RoundedCornerShape(4.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.inkPrimary
+        )
+        Icon(
+            Icons.Default.OpenInNew,
+            contentDescription = null,
+            tint = palette.inkMuted,
+            modifier = Modifier.size(11.dp)
+        )
     }
 }
 

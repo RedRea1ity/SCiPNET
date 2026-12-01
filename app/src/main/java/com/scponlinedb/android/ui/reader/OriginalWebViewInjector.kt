@@ -141,10 +141,16 @@ object OriginalWebViewInjector {
                   '#page-content video, #page-content canvas, #page-content svg, #page-content iframe {' +
                   '  max-width: 100% !important;' +
                   '}' +
-                  '#page-content pre, #page-content table {' +
+                  '#page-content iframe.html-block-iframe {' +
+                  '  width: 100% !important;' +
+                  '}' +
+                  '#page-content pre {' +
                   '  display: block;' +
                   '  max-width: 100% !important;' +
                   '  overflow-x: auto !important;' +
+                  '}' +
+                  '#page-content .list-pages-box {' +
+                  '  clear: both;' +
                   '}'
                 );
 
@@ -200,7 +206,7 @@ object OriginalWebViewInjector {
                     '  filter: invert(0.90) hue-rotate(180deg) !important;' +
                     '  background-color: #0e1013 !important;' +
                     '}' +
-                    'img, video, canvas, iframe, svg:not(svg svg) {' +
+                    'img, video, canvas, iframe:not(.html-block-iframe), svg:not(svg svg) {' +
                     '  filter: invert(1) hue-rotate(180deg) !important;' +
                     '}'
                   );
@@ -290,25 +296,150 @@ object OriginalWebViewInjector {
                   }
                 })();
 
-                // Clamp only overflowing normal-flow blocks without stretching positioned overlays/buttons
-                (function clampOverflow() {
+                // Batched zero-thrashing mobile layout repair:
+                // 1) Un-float cramped side-by-side desktop boxes (e.g. canon hub width:48% height:30em float:left/right)
+                // 2) Release rigid fixed heights on overflowing text/link containers to prevent vertical link overlap
+                // 3) Clamp horizontal overflows and make wide data tables scrollable without breaking display:contents
+                (function repairMobileLayout() {
                   var vw = window.innerWidth || document.documentElement.clientWidth || 0;
                   if (vw <= 0) return;
-                  var nodes = document.querySelectorAll('#main-content, #page-content, #page-content > *, #page-content div, #page-content blockquote');
+
+                  var floatedBoxes = [];
+                  var crampedHeightBoxes = [];
+                  var overflowWidthNodes = [];
+                  var wideTables = [];
+
+                  var nodes = document.querySelectorAll('#main-content, #page-content, #page-content > *, #page-content div, #page-content blockquote, #page-content section');
                   for (var k = 0; k < nodes.length; k++) {
                     var el = nodes[k];
                     if (el.tagName === 'TABLE' || el.tagName === 'PRE') continue;
-                    var pos = window.getComputedStyle(el).position;
+                    var cs = window.getComputedStyle(el);
+                    if (cs.display === 'none' || cs.display === 'contents') continue;
+                    var pos = cs.position;
                     if (pos === 'fixed' || pos === 'absolute') continue;
+
                     var rect = el.getBoundingClientRect();
-                    if (rect.width > vw + 1 || rect.right > vw + 1) {
-                      el.style.setProperty('max-width', '100%', 'important');
-                      el.style.setProperty('margin-left', '0', 'important');
-                      el.style.setProperty('margin-right', '0', 'important');
-                      el.style.setProperty('left', 'auto', 'important');
-                      el.style.setProperty('right', 'auto', 'important');
-                      el.style.setProperty('box-sizing', 'border-box', 'important');
+                    if (rect.width <= 0 && rect.height <= 0) continue;
+
+                    var fl = cs.cssFloat || cs.float;
+                    if (vw < 680 && (fl === 'left' || fl === 'right')) {
+                      var hasLinkList = !!el.querySelector('a, ul, ol, .list-pages-box, p');
+                      var isImageBox = el.classList && (el.classList.contains('scp-image-block') || el.classList.contains('image-container'));
+                      if (hasLinkList && !isImageBox && rect.width < vw * 0.78) {
+                        floatedBoxes.push(el);
+                      }
                     }
+
+                    var inlineH = el.style && el.style.height;
+                    var hasFixedHeight = !!(inlineH && inlineH !== 'auto' && inlineH !== '100%' && inlineH !== '0px');
+                    var oy = cs.overflowY;
+                    if ((hasFixedHeight || (el.clientHeight > 40 && el.scrollHeight > el.clientHeight + 10)) &&
+                        oy !== 'auto' && oy !== 'scroll' && oy !== 'hidden' &&
+                        el.scrollHeight > el.clientHeight + 8 &&
+                        el.querySelector('a, li, p')) {
+                      crampedHeightBoxes.push(el);
+                    }
+
+                    if (rect.width > vw + 1 || rect.right > vw + 1) {
+                      overflowWidthNodes.push(el);
+                    }
+                  }
+
+                  var tables = document.querySelectorAll('#page-content table');
+                  for (var t = 0; t < tables.length; t++) {
+                    var tb = tables[t];
+                    var tcs = window.getComputedStyle(tb);
+                    if (tcs.display === 'contents' || tcs.display === 'none') continue;
+                    if (tb.scrollWidth > vw + 2 || tb.getBoundingClientRect().width > vw + 2) {
+                      wideTables.push(tb);
+                    }
+                  }
+
+                  // Single write pass (avoids layout thrashing)
+                  for (var a = 0; a < floatedBoxes.length; a++) {
+                    var fbEl = floatedBoxes[a];
+                    fbEl.style.setProperty('float', 'none', 'important');
+                    fbEl.style.setProperty('width', '100%', 'important');
+                    fbEl.style.setProperty('max-width', '100%', 'important');
+                    fbEl.style.setProperty('height', 'auto', 'important');
+                    fbEl.style.setProperty('margin-left', '0', 'important');
+                    fbEl.style.setProperty('margin-right', '0', 'important');
+                    fbEl.style.setProperty('clear', 'both', 'important');
+                    fbEl.style.setProperty('box-sizing', 'border-box', 'important');
+                  }
+                  for (var b = 0; b < crampedHeightBoxes.length; b++) {
+                    var chEl = crampedHeightBoxes[b];
+                    chEl.style.setProperty('height', 'auto', 'important');
+                    chEl.style.setProperty('max-height', 'none', 'important');
+                    chEl.style.setProperty('overflow', 'visible', 'important');
+                  }
+                  for (var c = 0; c < overflowWidthNodes.length; c++) {
+                    var ovEl = overflowWidthNodes[c];
+                    ovEl.style.setProperty('max-width', '100%', 'important');
+                    ovEl.style.setProperty('margin-left', '0', 'important');
+                    ovEl.style.setProperty('margin-right', '0', 'important');
+                    ovEl.style.setProperty('left', 'auto', 'important');
+                    ovEl.style.setProperty('right', 'auto', 'important');
+                    ovEl.style.setProperty('box-sizing', 'border-box', 'important');
+                  }
+                  for (var d = 0; d < wideTables.length; d++) {
+                    var wt = wideTables[d];
+                    wt.style.setProperty('display', 'block', 'important');
+                    wt.style.setProperty('max-width', '100%', 'important');
+                    wt.style.setProperty('overflow-x', 'auto', 'important');
+                  }
+                })();
+
+                // Auto-fallback for slow/collapsed [[html]] iframe tabs (e.g. SCP-001 random-order iframe blocked on mobile data)
+                (function ensureSlowIframeTabFallback() {
+                  var navsets = document.querySelectorAll('.yui-navset');
+                  for (var n = 0; n < navsets.length; n++) {
+                    (function(navset) {
+                      if (navset.__scpTabGuardBound) return;
+                      navset.__scpTabGuardBound = true;
+                      var nav = navset.querySelector(':scope > .yui-nav');
+                      var content = navset.querySelector(':scope > .yui-content');
+                      if (!nav || !content) return;
+                      var lis = Array.prototype.slice.call(nav.querySelectorAll(':scope > li'));
+                      var panels = Array.prototype.slice.call(content.querySelectorAll(':scope > div'));
+                      if (lis.length < 2 || panels.length !== lis.length) return;
+
+                      var activeIdx = 0;
+                      for (var i = 0; i < lis.length; i++) {
+                        if (lis[i].classList.contains('selected')) { activeIdx = i; break; }
+                      }
+                      var activePanel = panels[activeIdx];
+                      var iframe = activePanel.querySelector('iframe.html-block-iframe');
+                      if (!iframe || activePanel.querySelectorAll('a[href]').length >= 5) return;
+
+                      var staticIdx = -1;
+                      for (var j = 0; j < panels.length; j++) {
+                        if (j === activeIdx) continue;
+                        if (!panels[j].querySelector('iframe.html-block-iframe') && panels[j].querySelectorAll('a[href]').length >= 10) {
+                          staticIdx = j;
+                          break;
+                        }
+                      }
+                      if (staticIdx < 0) return;
+
+                      var userInteracted = false;
+                      nav.addEventListener('click', function() { userInteracted = true; }, { passive: true });
+                      setTimeout(function() {
+                        if (userInteracted) return;
+                        var h = iframe.getBoundingClientRect().height || iframe.offsetHeight || 0;
+                        if (h < 80) {
+                          var targetLink = lis[staticIdx].querySelector('a');
+                          if (targetLink) {
+                            targetLink.click();
+                          } else {
+                            for (var p = 0; p < lis.length; p++) {
+                              lis[p].classList.toggle('selected', p === staticIdx);
+                              panels[p].style.display = (p === staticIdx) ? 'block' : 'none';
+                            }
+                          }
+                        }
+                      }, 2200);
+                    })(navsets[n]);
                   }
                 })();
 

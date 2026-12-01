@@ -157,7 +157,13 @@ data class BatchDownloadState(
     val currentTitle: String = ""
 )
 
+data class SiteTagInfo(
+    val tag: String,
+    val weight: Float = 100f
+)
+
 sealed interface SmartQueryIntent {
     data class OpenArticle(val site: String, val slug: String) : SmartQueryIntent
     data class SearchKeyword(val site: String, val keyword: String) : SmartQueryIntent
+    data class SearchTags(val site: String, val tags: List<String>) : SmartQueryIntent
 }

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.scponlinedb.android.data.model.AppSettings
 import com.scponlinedb.android.data.model.SearchPageItem
+import com.scponlinedb.android.data.model.SiteTagInfo
 import com.scponlinedb.android.data.model.SmartQueryIntent
 import com.scponlinedb.android.data.model.WikidotAuthState
 import com.scponlinedb.android.data.network.ScpHtmlParser
@@ -24,7 +25,7 @@ import kotlinx.coroutines.launch
 
 data class HomeUiState(
     val queryInput: String = "",
-    val activeTag: String? = null,
+    val activeTags: List<String> = emptyList(),
     val searchResults: List<SearchPageItem>? = null,
     val searching: Boolean = false,
     val searchError: String? = null,
@@ -32,8 +33,14 @@ data class HomeUiState(
     val discoverItems: List<SearchPageItem> = emptyList(),
     val discoverLoading: Boolean = false,
     val discoverError: String? = null,
-    val rollingRandom: Boolean = false
-)
+    val rollingRandom: Boolean = false,
+    val siteTags: List<SiteTagInfo> = emptyList(),
+    val siteTagsSite: String = "",
+    val siteTagsLoading: Boolean = false,
+    val siteTagsError: String? = null
+) {
+    val activeTag: String? get() = activeTags.firstOrNull()
+}
 
 class HomeViewModel(
     private val repository: ScpRepository,
@@ -51,6 +58,7 @@ class HomeViewModel(
 
     private var discoverJob: Job? = null
     private var searchJob: Job? = null
+    private var tagCloudJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -65,7 +73,7 @@ class HomeViewModel(
 
     fun onQueryChange(value: String) {
         _uiState.update { it.copy(queryInput = value) }
-        if (value.isBlank() && _uiState.value.activeTag == null) {
+        if (value.isBlank() && _uiState.value.activeTags.isEmpty()) {
             _uiState.update { it.copy(searchResults = null, searchError = null) }
         }
     }
@@ -75,7 +83,7 @@ class HomeViewModel(
         _uiState.update {
             it.copy(
                 queryInput = "",
-                activeTag = null,
+                activeTags = emptyList(),
                 searchResults = null,
                 searching = false,
                 searchError = null
@@ -102,6 +110,10 @@ class HomeViewModel(
                 onOpenArticle(intent.site, intent.slug)
             }
 
+            is SmartQueryIntent.SearchTags -> {
+                searchByTags(intent.site, intent.tags)
+            }
+
             is SmartQueryIntent.SearchKeyword -> {
                 if (intent.keyword.isBlank()) return
                 executeKeywordSearch(intent.site, intent.keyword)
@@ -114,7 +126,7 @@ class HomeViewModel(
         searchJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
-                    activeTag = null,
+                    activeTags = emptyList(),
                     searching = true,
                     searchError = null
                 )
@@ -137,18 +149,30 @@ class HomeViewModel(
     }
 
     fun searchByTag(site: String, tag: String) {
+        searchByTags(site, listOf(tag))
+    }
+
+    fun searchByTags(site: String, tags: List<String>) {
+        val cleanTags = tags.map { it.trim().trimStart('#').lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(6)
+        if (cleanTags.isEmpty()) {
+            clearSearch()
+            return
+        }
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
-                    queryInput = "#$tag",
-                    activeTag = tag,
+                    queryInput = cleanTags.joinToString(" ") { t -> "#$t" },
+                    activeTags = cleanTags,
                     searching = true,
                     searchError = null
                 )
             }
             try {
-                val results = repository.searchByTag(site, tag, limit = 30)
+                val results = repository.searchByTags(site, cleanTags, limit = 35)
                 _uiState.update {
                     it.copy(searchResults = results, searching = false, searchError = null)
                 }
@@ -158,6 +182,43 @@ class HomeViewModel(
                         searchResults = emptyList(),
                         searching = false,
                         searchError = e.message ?: "标签检索失败"
+                    )
+                }
+            }
+        }
+    }
+
+    fun removeActiveTag(tag: String) {
+        val remaining = _uiState.value.activeTags.filterNot { it.equals(tag, ignoreCase = true) }
+        if (remaining.isEmpty()) {
+            clearSearch()
+        } else {
+            searchByTags(settings.value.activeSite, remaining)
+        }
+    }
+
+    fun loadSiteTags(forceRefresh: Boolean = false) {
+        val site = settings.value.activeSite
+        val st = _uiState.value
+        if (!forceRefresh && st.siteTagsSite == site && st.siteTags.isNotEmpty()) return
+        tagCloudJob?.cancel()
+        tagCloudJob = viewModelScope.launch {
+            _uiState.update { it.copy(siteTagsLoading = true, siteTagsError = null) }
+            try {
+                val list = repository.loadSiteTagCloud(site, forceRefresh = forceRefresh)
+                _uiState.update {
+                    it.copy(
+                        siteTags = list,
+                        siteTagsSite = site,
+                        siteTagsLoading = false,
+                        siteTagsError = null
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        siteTagsLoading = false,
+                        siteTagsError = e.message ?: "站点标签云拉取失败"
                     )
                 }
             }

@@ -7,11 +7,13 @@ import com.scponlinedb.android.data.model.OriginBranch
 import com.scponlinedb.android.data.model.ScpArticle
 import com.scponlinedb.android.data.model.SearchPageItem
 import com.scponlinedb.android.data.model.SiteRegistry
+import com.scponlinedb.android.data.model.SiteTagInfo
 import com.scponlinedb.android.data.model.SmartQueryIntent
 import com.scponlinedb.android.data.model.TocItem
 import com.scponlinedb.android.data.model.WikidotAuthState
 import org.jsoup.Jsoup
 import java.net.URI
+import java.net.URLDecoder
 
 object ScpHtmlParser {
 
@@ -33,8 +35,10 @@ object ScpHtmlParser {
     private val FOOTNOTE_TARGET_REGEX = Regex("footnote-\\d+")
     private val FOOTNOTE_BACK_REGEX = Regex("footnoteref-\\d+")
     private val USER_SLUG_REGEX = Regex("user:info/([^/?#]+)", RegexOption.IGNORE_CASE)
+    private val PAGE_TAG_SLUG_REGEX = Regex("^system:page-tags/tag/([^/?#]+)", RegexOption.IGNORE_CASE)
+    private val TAG_FONT_SIZE_REGEX = Regex("""font-size:\s*([\d.]+)""", RegexOption.IGNORE_CASE)
     private val CUSTOM_THEME_IMPORT_REGEX = Regex(
-        """@import\s+url\([^)]*(?:theme:|component:(?!theme/code/1\b|colstyle\b)|black-highlighter|basalt|bedrock|bhl)[^)]*\)""",
+        """@import\s+url\([^)]*(?:(?:theme|component)(?::|%3a)(?!theme/code/1\b|colstyle\b)|black-highlighter|basalt|bedrock|bhl)[^)]*\)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -55,17 +59,39 @@ object ScpHtmlParser {
         return runCatching {
             val uri = URI(rawUrl)
             val host = uri.host?.lowercase() ?: return null
+            val rawPath = uri.path.orEmpty()
             for (site in SiteRegistry.list()) {
                 val customHost = runCatching { URI(settings.baseUrlFor(site.id)).host?.lowercase() }.getOrNull().orEmpty()
                 val matched = host == customHost || site.hostMatchers.any { matcher ->
                     host == matcher || host.endsWith(".$matcher")
                 }
                 if (matched) {
-                    return site.id to normalizeSlug(uri.path)
+                    return site.id to normalizeSlug(rawPath)
+                }
+            }
+            // Also map top-frame relative links escaped from Wikidot [[html]] iframes hosted on *.wdfiles.com
+            if (host.endsWith(".wdfiles.com")) {
+                val slug = normalizeSlug(rawPath)
+                if (!slug.startsWith("local--") && !slug.startsWith("common--") && slug != "main") {
+                    val sub = host.removeSuffix(".wdfiles.com")
+                    val matchedSite = SiteRegistry.list().firstOrNull { site ->
+                        site.hostMatchers.any { it.startsWith("$sub.") }
+                    }
+                    if (matchedSite != null) {
+                        return matchedSite.id to slug
+                    }
                 }
             }
             null
         }.getOrNull()
+    }
+
+    fun extractTagFromPageTagsSlug(slug: String): String? {
+        val m = PAGE_TAG_SLUG_REGEX.find(slug.trim().trim('/')) ?: return null
+        val encoded = m.groupValues[1]
+        return runCatching {
+            URLDecoder.decode(encoded, "UTF-8").trim().lowercase()
+        }.getOrNull()?.takeIf { it.isNotEmpty() && !it.startsWith("_") }
     }
 
     fun resolveAbsoluteUrl(href: String?, baseUrl: String): String {
@@ -119,7 +145,24 @@ object ScpHtmlParser {
         if (q.startsWith("http://", ignoreCase = true) || q.startsWith("https://", ignoreCase = true)) {
             val detected = detectSiteFromUrl(q, settings)
             if (detected != null) {
+                val tagFromUrl = extractTagFromPageTagsSlug(detected.second)
+                if (tagFromUrl != null) {
+                    return SmartQueryIntent.SearchTags(detected.first, listOf(tagFromUrl))
+                }
                 return SmartQueryIntent.OpenArticle(detected.first, detected.second)
+            }
+        }
+
+        // Direct tag query: "#模因" or "#原创 #keter" or "tag:模因"
+        if (q.startsWith("#") || q.startsWith("tag:", ignoreCase = true)) {
+            val cleaned = if (q.startsWith("tag:", ignoreCase = true)) q.substring(4) else q
+            val tags = cleaned
+                .split(Regex("[\\s,，+]+"))
+                .map { it.trim().trimStart('#').lowercase() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            if (tags.isNotEmpty()) {
+                return SmartQueryIntent.SearchTags(currentSite, tags)
             }
         }
 
@@ -247,15 +290,26 @@ object ScpHtmlParser {
         }
 
         // Detect complex custom SCP CSS / themes / interactive blocks before cleaning
-        val headStyles = doc.head().select("style").joinToString("\n") { it.data() }
+        val headStyleElements = doc.head().select("style")
+        val headStyles = headStyleElements.joinToString("\n") { it.data() }
         val headLinks = doc.head().select("link[rel=stylesheet]").joinToString("\n") { it.attr("href") }
         val hasCustomTheme = CUSTOM_THEME_IMPORT_REGEX.containsMatchIn(headStyles) ||
             headLinks.contains("theme:", ignoreCase = true) ||
+            headLinks.contains("theme%3a", ignoreCase = true) ||
             headLinks.contains("black-highlighter", ignoreCase = true)
+
+        // Wikidot lifts [[module CSS]] blocks into <head><style>; exclude standard site boilerplate styles
+        val customHeadStyleChars = headStyleElements.sumOf { styleEl ->
+            val css = styleEl.data()
+            val isBoilerplate = css.contains("common--theme/base/css/style.css", ignoreCase = true) ||
+                css.contains("user:info/adminbright", ignoreCase = true) ||
+                (css.contains(".alt-block-0") && css.length < 300)
+            if (isBoilerplate) 0 else css.length
+        }
 
         val iframeCount = contentEl.select("iframe.html-block-iframe, iframe").size
         val mediaInteractiveCount = contentEl.select("canvas, audio, video").size
-        val inlineStyleChars = contentEl.select("style").sumOf { it.data().length }
+        val inlineStyleChars = contentEl.select("style").sumOf { it.data().length } + customHeadStyleChars
         val hasAcsBar = contentEl.select(".anom-bar-container, .acs-hybrid-text-bar, .classification-header").isNotEmpty()
         val hasComplexCss = iframeCount > 0 ||
             mediaInteractiveCount > 0 ||
@@ -338,13 +392,44 @@ object ScpHtmlParser {
             )
         }
 
+        // If a YUI tabview's default active tab only had an iframe (e.g. SCP-001 random-order tab)
+        // while a sibling tab has rich static links (e.g. SCP-001 chronological list), prefer the static tab in Clean Mode.
+        contentEl.select(".yui-navset").forEach { navset ->
+            val lis = navset.select("> .yui-nav > li")
+            val panels = navset.select("> .yui-content > div")
+            if (lis.size >= 2 && panels.size == lis.size) {
+                val activeIdx = lis.indexOfFirst { it.hasClass("selected") }.takeIf { it >= 0 } ?: 0
+                val activePanel = panels[activeIdx]
+                val activeOnlyIframe = activePanel.select(".scp-iframe-notice").isNotEmpty() &&
+                    activePanel.select("a[data-scp-slug]").size < 3
+                if (activeOnlyIframe) {
+                    val bestStaticIdx = panels.indices.firstOrNull { idx ->
+                        idx != activeIdx &&
+                            panels[idx].select(".scp-iframe-notice").isEmpty() &&
+                            panels[idx].select("a[data-scp-slug]").size >= 5
+                    }
+                    if (bestStaticIdx != null) {
+                        lis.forEachIndexed { idx, li ->
+                            if (idx == bestStaticIdx) li.addClass("selected") else li.removeClass("selected")
+                        }
+                        panels.forEachIndexed { idx, panel ->
+                            if (idx == bestStaticIdx) panel.removeAttr("style") else panel.attr("style", "display:none")
+                        }
+                    }
+                }
+            }
+        }
+
         val toc = mutableListOf<TocItem>()
         var headingIndex = 0
         contentEl.select("h1, h2, h3, h4").forEach { heading ->
             val text = heading.text().trim()
             if (text.isEmpty() || text.length > 100) return@forEach
-            val id = "scp-toc-${headingIndex++}"
-            heading.attr("id", id)
+            val id = heading.id().ifBlank {
+                val generated = "scp-toc-${headingIndex++}"
+                heading.attr("id", generated)
+                generated
+            }
             val level = heading.tagName().removePrefix("h").toIntOrNull() ?: 2
             toc.add(TocItem(id = id, level = level, text = text))
         }
@@ -525,6 +610,59 @@ object ScpHtmlParser {
                 subtitle = preview,
                 rating = null,
                 tags = emptyList()
+            )
+        }
+    }
+
+    /**
+     * Parses Wikidot /system:page-tags cloud links into a popularity-sorted unique tag list.
+     */
+    fun parsePageTagsCloud(rawHtml: String): List<SiteTagInfo> {
+        val doc = Jsoup.parse(rawHtml)
+        val bestByTag = linkedMapOf<String, Float>()
+        val anchors = doc.select("a.tag, #page-content a[href*='/system:page-tags/tag/']")
+        for (a in anchors) {
+            val rawText = a.text().trim().lowercase()
+            val hrefTag = extractTagFromPageTagsSlug(
+                a.attr("href").trim().substringAfter("://").substringAfter('/', "").ifEmpty { a.attr("href") }
+            )
+            val tag = (hrefTag ?: rawText).trim().lowercase()
+            if (tag.isEmpty() || tag.startsWith("_") || tag.length > 48) continue
+            val style = a.attr("style")
+            val weight = TAG_FONT_SIZE_REGEX.find(style)?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: 100f
+            val prev = bestByTag[tag]
+            if (prev == null || weight > prev) {
+                bestByTag[tag] = weight
+            }
+        }
+        return bestByTag.entries
+            .map { (tag, weight) -> SiteTagInfo(tag = tag, weight = weight) }
+            .sortedWith(compareByDescending<SiteTagInfo> { it.weight }.thenBy { it.tag })
+    }
+
+    fun parseWikidotTagPagesFallback(
+        rawHtml: String,
+        site: String,
+        tag: String,
+        settings: AppSettings = AppSettings()
+    ): List<SearchPageItem> {
+        val siteId = SiteRegistry.normalizeSiteId(site)
+        val baseUrl = settings.baseUrlFor(siteId)
+        val doc = Jsoup.parse(rawHtml, baseUrl)
+        val seen = hashSetOf<String>()
+        return doc.select("#tagged-pages-list a, .pages-list-item .title a").mapNotNull { link ->
+            val href = link.attr("href")
+            if (href.isBlank() || href.startsWith("#")) return@mapNotNull null
+            val abs = resolveAbsoluteUrl(href, baseUrl)
+            val detected = detectSiteFromUrl(abs, settings) ?: return@mapNotNull null
+            if (!seen.add(detected.second)) return@mapNotNull null
+            SearchPageItem(
+                site = detected.first,
+                slug = detected.second,
+                title = link.text().trim().ifEmpty { detected.second.uppercase() },
+                subtitle = "",
+                rating = null,
+                tags = listOf(tag)
             )
         }
     }

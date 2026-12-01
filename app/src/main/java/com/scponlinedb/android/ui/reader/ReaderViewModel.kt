@@ -25,6 +25,7 @@ data class ReaderUiState(
     val site: String = SiteRegistry.ZH_CN.id,
     val slug: String = "scp-173",
     val url: String = "",
+    val loadVersion: Int = 0,
     val title: String = "",
     val rating: Int? = null,
     val article: ScpArticle? = null,
@@ -64,6 +65,21 @@ class ReaderViewModel(
 
     private var favoriteJob: Job? = null
     private var loadJob: Job? = null
+    @Volatile
+    private var userOverrodeMode: Boolean = false
+
+    companion object {
+        private val INSTANT_ORIGINAL_SLUGS = setOf(
+            "scp-001",
+            "scp-cn-001",
+            "scp-001-jp",
+            "canon-hub",
+            "canon-hub-cn",
+            "tag-search",
+            "system:page-tags",
+            "system:page-tags-list"
+        )
+    }
 
     init {
         openArticle(initialSite, initialSlug)
@@ -79,16 +95,22 @@ class ReaderViewModel(
         val cleanSlug = ScpHtmlParser.normalizeSlug(slug)
         val curSettings = settings.value
         val targetUrl = "${curSettings.baseUrlFor(targetSite)}/$cleanSlug"
+        val baseSlug = cleanSlug.substringBefore('/')
+        val preferInstantOriginal = overrideMode == null &&
+            curSettings.readingEngine == ReadingEnginePreference.SMART_AUTO &&
+            INSTANT_ORIGINAL_SLUGS.contains(baseSlug)
 
+        userOverrodeMode = overrideMode != null
         observeFavoriteState(targetSite, cleanSlug)
 
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             val savedRatio = repository.getSavedScrollRatio(targetSite, cleanSlug)
-            val initialMode = overrideMode ?: when (curSettings.readingEngine) {
-                ReadingEnginePreference.ORIGINAL_CSS -> ActiveRenderMode.ORIGINAL
-                ReadingEnginePreference.CLEAN_READER -> ActiveRenderMode.CLEAN
-                ReadingEnginePreference.SMART_AUTO -> ActiveRenderMode.CLEAN
+            val initialMode = overrideMode ?: when {
+                curSettings.readingEngine == ReadingEnginePreference.ORIGINAL_CSS -> ActiveRenderMode.ORIGINAL
+                curSettings.readingEngine == ReadingEnginePreference.CLEAN_READER -> ActiveRenderMode.CLEAN
+                preferInstantOriginal -> ActiveRenderMode.ORIGINAL
+                else -> ActiveRenderMode.CLEAN
             }
 
             _uiState.update {
@@ -96,11 +118,12 @@ class ReaderViewModel(
                     site = targetSite,
                     slug = cleanSlug,
                     url = targetUrl,
+                    loadVersion = it.loadVersion + 1,
                     title = cleanSlug.uppercase(),
                     rating = null,
                     article = null,
                     activeMode = initialMode,
-                    loading = true,
+                    loading = initialMode == ActiveRenderMode.CLEAN,
                     error = null,
                     pageAlreadyDark = false,
                     savedScrollRatio = savedRatio,
@@ -115,27 +138,30 @@ class ReaderViewModel(
                     forceOnline = forceOnline,
                     preferCache = !forceOnline
                 )
-                val resolvedMode = overrideMode ?: when (curSettings.readingEngine) {
-                    ReadingEnginePreference.ORIGINAL_CSS -> ActiveRenderMode.ORIGINAL
-                    ReadingEnginePreference.CLEAN_READER -> ActiveRenderMode.CLEAN
-                    ReadingEnginePreference.SMART_AUTO -> {
-                        if (article.hasComplexCss) ActiveRenderMode.ORIGINAL else ActiveRenderMode.CLEAN
-                    }
+                val resolvedMode = when {
+                    userOverrodeMode -> _uiState.value.activeMode
+                    overrideMode != null -> overrideMode
+                    curSettings.readingEngine == ReadingEnginePreference.ORIGINAL_CSS -> ActiveRenderMode.ORIGINAL
+                    curSettings.readingEngine == ReadingEnginePreference.CLEAN_READER -> ActiveRenderMode.CLEAN
+                    preferInstantOriginal || article.hasComplexCss -> ActiveRenderMode.ORIGINAL
+                    else -> ActiveRenderMode.CLEAN
                 }
-                _uiState.update {
-                    it.copy(
+                _uiState.update { st ->
+                    val liveNavigatedAway = st.activeMode == ActiveRenderMode.ORIGINAL && st.slug != cleanSlug
+                    st.copy(
                         article = article,
-                        url = article.url,
-                        title = article.title,
-                        rating = article.rating,
+                        url = if (liveNavigatedAway) st.url else article.url,
+                        title = if (liveNavigatedAway) st.title else article.title,
+                        rating = article.rating ?: st.rating,
                         activeMode = resolvedMode,
                         isCached = article.isCached || article.fromCache,
                         loading = false,
                         error = null,
                         snackbarMessage = when {
                             article.offlineFallback -> "网络不可用，已自动加载离线档案"
-                            curSettings.readingEngine == ReadingEnginePreference.SMART_AUTO && article.hasComplexCss ->
-                                "检测到复杂 CSS 版式，已自动启用原版渲染引擎"
+                            !userOverrodeMode && !preferInstantOriginal &&
+                                curSettings.readingEngine == ReadingEnginePreference.SMART_AUTO &&
+                                article.hasComplexCss -> "检测到复杂 CSS 版式，已自动启用原版渲染引擎"
                             else -> null
                         }
                     )
@@ -150,7 +176,8 @@ class ReaderViewModel(
                     )
                 }
             } catch (e: Exception) {
-                if (curSettings.readingEngine == ReadingEnginePreference.ORIGINAL_CSS ||
+                if (_uiState.value.activeMode == ActiveRenderMode.ORIGINAL ||
+                    curSettings.readingEngine == ReadingEnginePreference.ORIGINAL_CSS ||
                     overrideMode == ActiveRenderMode.ORIGINAL ||
                     targetSite == SiteRegistry.RU.id
                 ) {
@@ -183,7 +210,27 @@ class ReaderViewModel(
     }
 
     fun switchMode(mode: ActiveRenderMode) {
-        _uiState.update { it.copy(activeMode = mode) }
+        userOverrodeMode = true
+        val st = _uiState.value
+        if (mode == ActiveRenderMode.CLEAN && (st.article == null || st.article.slug != st.slug)) {
+            openArticle(st.site, st.slug, overrideMode = ActiveRenderMode.CLEAN)
+        } else {
+            _uiState.update { it.copy(activeMode = mode, loading = false) }
+        }
+    }
+
+    fun onLiveSubRouteChanged(liveUrl: String, liveSlug: String) {
+        val cleanLive = ScpHtmlParser.normalizeSlug(liveSlug)
+        val st = _uiState.value
+        if (st.activeMode != ActiveRenderMode.ORIGINAL) return
+        if (cleanLive == st.slug && liveUrl == st.url) return
+        observeFavoriteState(st.site, cleanLive)
+        _uiState.update {
+            it.copy(
+                slug = cleanLive,
+                url = liveUrl.ifBlank { it.url }
+            )
+        }
     }
 
     fun switchBranchParallel() {

@@ -13,6 +13,7 @@ import com.scponlinedb.android.data.model.ScpArticle
 import com.scponlinedb.android.data.model.SearchPageItem
 import com.scponlinedb.android.data.model.SeriesCatalog
 import com.scponlinedb.android.data.model.SiteRegistry
+import com.scponlinedb.android.data.model.SiteTagInfo
 import com.scponlinedb.android.data.network.ScpApiClient
 import com.scponlinedb.android.data.network.ScpHtmlParser
 import com.scponlinedb.android.data.prefs.SettingsRepository
@@ -31,6 +32,7 @@ class ScpRepository(
     private val settingsRepository: SettingsRepository
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val tagCloudCache = java.util.concurrent.ConcurrentHashMap<String, List<SiteTagInfo>>()
 
     fun observeFavorites(): Flow<List<FavoriteEntity>> = favoriteDao.observeAll()
 
@@ -205,8 +207,23 @@ class ScpRepository(
     suspend fun searchPages(site: String, keyword: String): List<SearchPageItem> =
         apiClient.searchPages(site, keyword, settingsRepository.current())
 
-    suspend fun searchByTag(site: String, tag: String, limit: Int = 30): List<SearchPageItem> =
-        apiClient.searchByTag(site, tag, limit, settingsRepository.current())
+    suspend fun searchByTag(site: String, tag: String, limit: Int = 35): List<SearchPageItem> =
+        apiClient.searchByTags(site, listOf(tag), limit, settingsRepository.current())
+
+    suspend fun searchByTags(site: String, tags: List<String>, limit: Int = 35): List<SearchPageItem> =
+        apiClient.searchByTags(site, tags, limit, settingsRepository.current())
+
+    suspend fun loadSiteTagCloud(site: String, forceRefresh: Boolean = false): List<SiteTagInfo> {
+        val siteId = SiteRegistry.normalizeSiteId(site)
+        if (!forceRefresh) {
+            tagCloudCache[siteId]?.let { if (it.isNotEmpty()) return it }
+        }
+        val fetched = apiClient.fetchSiteTagCloud(siteId, settingsRepository.current())
+        if (fetched.isNotEmpty()) {
+            tagCloudCache[siteId] = fetched
+        }
+        return fetched
+    }
 
     suspend fun getRandomPage(site: String, category: String = "scp"): SearchPageItem =
         apiClient.getRandomPage(site, category, settingsRepository.current())

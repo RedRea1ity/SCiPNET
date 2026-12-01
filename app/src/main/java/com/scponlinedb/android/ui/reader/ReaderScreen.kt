@@ -107,7 +107,42 @@ import com.scponlinedb.android.ui.components.WikidotConnectionErrorView
 import com.scponlinedb.android.ui.components.WikidotErrorInfo
 import com.scponlinedb.android.ui.theme.LocalScpPalette
 import com.scponlinedb.android.ui.theme.isDarkThemeResolved
+import java.io.ByteArrayInputStream
 import kotlin.math.roundToInt
+
+private val BLOCKED_TRACKER_HOSTS = setOf(
+    "stats.g.doubleclick.net",
+    "doubleclick.net",
+    "google-analytics.com",
+    "www.google-analytics.com",
+    "googletagmanager.com",
+    "www.googletagmanager.com",
+    "googlesyndication.com",
+    "pagead2.googlesyndication.com",
+    "nitropay.com",
+    "cdn.nitropay.com",
+    "s.nitropay.com",
+    "quantserve.com",
+    "edge.quantserve.com",
+    "pixel.quantserve.com",
+    "scorecardresearch.com",
+    "sb.scorecardresearch.com",
+    "connect.facebook.net"
+)
+
+private val OFFSET_BADGE_REGEX = Regex("/offset/(\\d+)", RegexOption.IGNORE_CASE)
+private val PAGE_BADGE_REGEX = Regex("/p/(\\d+)", RegexOption.IGNORE_CASE)
+
+private fun isBlockedTrackerHost(host: String?): Boolean {
+    val h = host?.lowercase() ?: return false
+    return BLOCKED_TRACKER_HOSTS.any { blocked -> h == blocked || h.endsWith(".$blocked") }
+}
+
+private fun iterationBadgeLabel(slug: String): String? {
+    OFFSET_BADGE_REGEX.find(slug)?.groupValues?.getOrNull(1)?.let { return "迭代 #$it" }
+    PAGE_BADGE_REGEX.find(slug)?.groupValues?.getOrNull(1)?.let { return "第 $it 页" }
+    return null
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -128,7 +163,7 @@ fun ReaderScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var webProgress by remember { mutableIntStateOf(0) }
-    var webError by remember(state.site, state.slug, state.activeMode) { mutableStateOf<WikidotErrorInfo?>(null) }
+    var webError by remember(state.site, state.loadVersion, state.activeMode) { mutableStateOf<WikidotErrorInfo?>(null) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showTocSheet by remember { mutableStateOf(false) }
     var showFindBar by remember { mutableStateOf(false) }
@@ -198,6 +233,21 @@ fun ReaderScreen(
                             SiteBadge(siteId = state.site)
                             OriginBranchBadge(origin = state.originBranch)
                             state.rating?.let { RatingBadge(rating = it) }
+                            iterationBadgeLabel(state.slug)?.let { iterLabel ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(palette.crimsonSoft)
+                                        .border(1.dp, palette.crimson, RoundedCornerShape(3.dp))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = iterLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.crimson
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -397,6 +447,7 @@ fun ReaderScreen(
                             site = state.site,
                             slug = state.slug,
                             url = state.url,
+                            loadVersion = state.loadVersion,
                             article = state.article,
                             activeMode = state.activeMode,
                             settings = settings,
@@ -406,8 +457,16 @@ fun ReaderScreen(
                             onWebViewReady = { webViewRef = it },
                             onProgressChanged = { webProgress = it },
                             onWebErrorChange = { webError = it },
+                            onLiveSubRouteChanged = { liveUrl, liveSlug ->
+                                viewModel.onLiveSubRouteChanged(liveUrl, liveSlug)
+                            },
                             onOpenInternalArticle = { nextSite, nextSlug ->
-                                onNavigateToArticle(nextSite, nextSlug)
+                                val tagFromSlug = ScpHtmlParser.extractTagFromPageTagsSlug(nextSlug)
+                                if (tagFromSlug != null) {
+                                    onOpenTagSearch(nextSite, tagFromSlug)
+                                } else {
+                                    onNavigateToArticle(nextSite, nextSlug)
+                                }
                             },
                             onSwitchToOriginal = {
                                 viewModel.switchMode(ActiveRenderMode.ORIGINAL)
@@ -538,6 +597,7 @@ private fun ReaderWebViewHost(
     site: String,
     slug: String,
     url: String,
+    loadVersion: Int,
     article: com.scponlinedb.android.data.model.ScpArticle?,
     activeMode: ActiveRenderMode,
     settings: AppSettings,
@@ -547,6 +607,7 @@ private fun ReaderWebViewHost(
     onWebViewReady: (WebView) -> Unit,
     onProgressChanged: (Int) -> Unit,
     onWebErrorChange: (WikidotErrorInfo?) -> Unit,
+    onLiveSubRouteChanged: (String, String) -> Unit,
     onOpenInternalArticle: (String, String) -> Unit,
     onSwitchToOriginal: () -> Unit,
     onTagClick: (String) -> Unit,
@@ -568,7 +629,7 @@ private fun ReaderWebViewHost(
     )
 
     val renderKey = when (activeMode) {
-        ActiveRenderMode.ORIGINAL -> "orig|$site|$slug|$url|${article?.fromCache}|${article?.fetchedAt}"
+        ActiveRenderMode.ORIGINAL -> "orig|$site|$loadVersion|${article?.fromCache}"
         ActiveRenderMode.CLEAN -> "clean|$site|$slug|${article?.fetchedAt}|$isDark|${settings.fontSizeSp}|${settings.lineHeight}"
     }
 
@@ -691,6 +752,14 @@ private fun ReaderWebViewHost(
                     if (reqUri.host == com.scponlinedb.android.data.cache.OfflineCacheManager.ASSET_HOST) {
                         return assetLoader.shouldInterceptRequest(reqUri)
                     }
+                    // Short-circuit blocked third-party ad/analytics scripts so page load never stalls
+                    if (isBlockedTrackerHost(reqUri.host)) {
+                        return WebResourceResponse(
+                            "application/javascript",
+                            "UTF-8",
+                            ByteArrayInputStream(ByteArray(0))
+                        )
+                    }
                     return super.shouldInterceptRequest(view, request)
                 }
 
@@ -705,7 +774,7 @@ private fun ReaderWebViewHost(
                     if (activeMode == ActiveRenderMode.ORIGINAL &&
                         (targetUrl.contains("wikidot.com/default--flow", ignoreCase = true) ||
                             targetUrl.contains("wikidot.com/forum", ignoreCase = true) ||
-                            targetUrl.contains("wdfiles.com", ignoreCase = true))
+                            targetUrl.contains("wdfiles.com/local--", ignoreCase = true))
                     ) {
                         return false
                     }
@@ -716,11 +785,22 @@ private fun ReaderWebViewHost(
                         val nextSlug = detected.second
                         val nextBase = nextSlug.substringBefore('/')
 
-                        // Keep multi-part sub-page & offset flows (e.g. scp-cn-2000/offset/1) inside live Original WebView
+                        // Intercept /system:page-tags/tag/<tag> links cleanly into native Tag Search
+                        val clickedTag = ScpHtmlParser.extractTagFromPageTagsSlug(nextSlug)
+                        if (clickedTag != null) {
+                            onOpenInternalArticle(detected.first, nextSlug)
+                            return true
+                        }
+
+                        // Keep multi-iteration, ListPages pagination, and fragment sub-routes inside live Original WebView
                         if (activeMode == ActiveRenderMode.ORIGINAL &&
                             detected.first == site &&
                             (nextSlug == slug || nextBase == baseSlug ||
-                                nextSlug.contains("/offset/") || nextSlug.contains("/norender/"))
+                                nextSlug.contains("/offset/") ||
+                                nextSlug.contains("/p/") ||
+                                nextSlug.contains("/norender/") ||
+                                nextSlug.contains("/noredirect/") ||
+                                nextSlug.startsWith("fragment:"))
                         ) {
                             return false
                         }
@@ -750,6 +830,12 @@ private fun ReaderWebViewHost(
                     if (!startedUrl.isNullOrBlank() && startedUrl != "about:blank") {
                         onWebErrorChange(null)
                         failedIframeUrls.clear()
+                        if (activeMode == ActiveRenderMode.ORIGINAL) {
+                            val detected = ScpHtmlParser.detectSiteFromUrl(startedUrl, settings)
+                            if (detected != null && detected.first == site && !detected.second.startsWith("local--")) {
+                                onLiveSubRouteChanged(startedUrl, detected.second)
+                            }
+                        }
                     }
                 }
 

@@ -262,6 +262,42 @@ object CleanHtmlTemplate {
   .reader-body table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 0.9em; display: block; overflow-x: auto; }
   .reader-body th, .reader-body td { border: 1px solid var(--border-strong); padding: 7px 9px; text-align: left; }
   .reader-body th { background: var(--elevated); font-weight: 700; }
+  .reader-body table:has(#toc) { display: block; border: none; margin: 12px 0; overflow: visible; }
+  .reader-body table:has(#toc) tr, .reader-body table:has(#toc) td { display: block; border: none; padding: 0; }
+  .reader-body #toc {
+    width: 100%; padding: 12px 14px;
+    border: 1px solid var(--border-strong); border-left: 3px solid var(--crimson);
+    border-radius: 4px; background: var(--surface);
+  }
+  .reader-body #toc .title { font-weight: 700; margin-bottom: 6px; color: var(--ink); }
+  .reader-body #toc #toc-action-bar { float: right; font-size: 0.85em; }
+  .reader-body #toc-list > div { margin: 4px 0 !important; }
+  .reader-body .list-pages-box { clear: both; }
+  .reader-body .pager {
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    margin: 12px 0 4px; font-size: 0.85em;
+  }
+  .reader-body .pager .pager-no { margin-right: 4px; opacity: 0.8; }
+  .reader-body .pager .current {
+    padding: 2px 8px; border-radius: 3px;
+    background: var(--crimson); color: #fff !important; font-weight: 700;
+  }
+  .reader-body .pager .target a {
+    display: inline-block; padding: 2px 8px; border-radius: 3px;
+    border: 1px solid var(--border-strong); border-bottom: 1px solid var(--border-strong);
+    text-decoration: none;
+  }
+  @media screen and (max-width: 680px) {
+    .reader-body div[style*="float"] {
+      float: none !important;
+      width: 100% !important;
+      max-width: 100% !important;
+      height: auto !important;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
+      clear: both !important;
+    }
+  }
   .reader-body .footnotes-footer {
     margin-top: 26px; padding-top: 12px;
     border-top: 1px solid var(--border);
@@ -325,23 +361,66 @@ object CleanHtmlTemplate {
     });
   });
 
+  // Prevent fixed-height link boxes (e.g. canon hubs with height:30em) from overflowing & overlapping
+  document.querySelectorAll('.reader-body div[style]').forEach(function(el) {
+    if (el.style.height && el.style.height !== 'auto' && el.scrollHeight > el.clientHeight + 6 && el.querySelector('a, li, p')) {
+      el.style.height = 'auto';
+      el.style.overflow = 'visible';
+    }
+  });
+
   if (${isDark}) {
-    document.querySelectorAll('.reader-body [style]').forEach(function(el) {
-      var bg = window.getComputedStyle(el).backgroundColor;
-      var m = bg && bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/i);
-      if (!m) return;
+    function parseRgbColor(str) {
+      var m = str && str.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/i);
+      if (!m) return null;
       var a = m[4] !== undefined ? parseFloat(m[4]) : 1;
-      if (a < 0.25) return;
-      var bgLum = (0.299 * parseInt(m[1], 10) + 0.587 * parseInt(m[2], 10) + 0.114 * parseInt(m[3], 10)) / 255;
-      if (bgLum > 0.55) {
-        var fg = window.getComputedStyle(el).color;
-        var fm = fg && fg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
-        var fgLum = fm ? (0.299 * parseInt(fm[1], 10) + 0.587 * parseInt(fm[2], 10) + 0.114 * parseInt(fm[3], 10)) / 255 : 1;
-        if (fgLum > 0.45) {
-          el.style.color = '#1B1C20';
-          el.querySelectorAll('*').forEach(function(ch) {
-            if (!ch.style.color) ch.style.color = '#1B1C20';
-          });
+      return { r: parseInt(m[1], 10), g: parseInt(m[2], 10), b: parseInt(m[3], 10), a: a };
+    }
+    function rgbLum(c) {
+      return (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) / 255;
+    }
+    function effectiveBgLum(el) {
+      var cur = el;
+      while (cur && cur !== document.documentElement) {
+        var bg = parseRgbColor(window.getComputedStyle(cur).backgroundColor);
+        if (bg && bg.a >= 0.25) return rgbLum(bg);
+        cur = cur.parentElement;
+      }
+      return 0.08;
+    }
+    function liftColorForDarkBg(c) {
+      // Lift dark inline ink colors (e.g. #0000FF blue on SCP-2998/offset/1) while keeping hue clear
+      var maxCh = Math.max(c.r, c.g, c.b);
+      var minCh = Math.min(c.r, c.g, c.b);
+      if (maxCh - minCh < 25) return '#E2E5EB';
+      var boost = 0.52;
+      var nr = Math.round(c.r + (255 - c.r) * boost);
+      var ng = Math.round(c.g + (255 - c.g) * boost);
+      var nb = Math.round(c.b + (255 - c.b) * boost);
+      return 'rgb(' + nr + ',' + ng + ',' + nb + ')';
+    }
+
+    document.querySelectorAll('.reader-body [style]').forEach(function(el) {
+      var bg = parseRgbColor(window.getComputedStyle(el).backgroundColor);
+      if (bg && bg.a >= 0.25) {
+        var bgLum = rgbLum(bg);
+        if (bgLum > 0.55) {
+          var fg = parseRgbColor(window.getComputedStyle(el).color);
+          var fgLum = fg ? rgbLum(fg) : 1;
+          if (fgLum > 0.45) {
+            el.style.color = '#1B1C20';
+            el.querySelectorAll('*').forEach(function(ch) {
+              if (!ch.style.color) ch.style.color = '#1B1C20';
+            });
+          }
+          return;
+        }
+      }
+      if (el.style.color) {
+        var effBg = effectiveBgLum(el);
+        var fg2 = parseRgbColor(window.getComputedStyle(el).color);
+        if (effBg < 0.35 && fg2 && rgbLum(fg2) < 0.38) {
+          el.style.color = liftColorForDarkBg(fg2);
         }
       }
     });
@@ -421,6 +500,20 @@ object CleanHtmlTemplate {
       var back = document.getElementById(fnBack.getAttribute('data-footnote-back'));
       if (back) back.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
+    }
+
+    // In-page TOC / anchor jumps (#toc0, #toc1, etc.)
+    var anchorLink = e.target.closest('a[href^="#"]');
+    if (anchorLink && !anchorLink.hasAttribute('data-scp-slug')) {
+      var hashId = (anchorLink.getAttribute('href') || '').substring(1);
+      if (hashId) {
+        var anchorTarget = document.getElementById(hashId);
+        if (anchorTarget) {
+          e.preventDefault();
+          anchorTarget.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return;
+        }
+      }
     }
 
     // Internal SCP links

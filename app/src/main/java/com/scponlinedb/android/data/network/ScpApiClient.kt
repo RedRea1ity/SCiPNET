@@ -7,6 +7,7 @@ import com.scponlinedb.android.data.model.ScpArticle
 import com.scponlinedb.android.data.model.SearchPageItem
 import com.scponlinedb.android.data.model.SeriesCatalog
 import com.scponlinedb.android.data.model.SiteRegistry
+import com.scponlinedb.android.data.model.SiteTagInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -218,41 +219,88 @@ class ScpApiClient(
         tag: String,
         limit: Int = 30,
         settings: AppSettings
+    ): List<SearchPageItem> = searchByTags(siteId, listOf(tag), limit, settings)
+
+    suspend fun searchByTags(
+        siteId: String,
+        tags: List<String>,
+        limit: Int = 35,
+        settings: AppSettings
     ): List<SearchPageItem> {
         val site = SiteRegistry.get(siteId)
-        val cromBase = site.cromBaseUrl ?: return emptyList()
-        val cleanTag = tag.trim().lowercase()
-        if (cleanTag.isEmpty()) return emptyList()
-        val data = cromQuery(
-            query = """
-                query ByTag(${'$'}prefix: String!, ${'$'}tag: String!, ${'$'}first: Int!) {
-                  pages(
-                    first: ${'$'}first,
-                    sort: { key: RATING, order: DESC },
-                    filter: { url: { startsWith: ${'$'}prefix }, wikidotInfo: { tags: { eq: ${'$'}tag } } }
-                  ) {
-                    edges {
-                      node {
-                        url
-                        wikidotInfo { title rating tags createdAt }
-                        alternateTitles { title }
-                      }
-                    }
-                  }
+        val cleanTags = tags.map { it.trim().trimStart('#').lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(6)
+        if (cleanTags.isEmpty()) return emptyList()
+
+        val cromBase = site.cromBaseUrl
+        if (cromBase != null) {
+            val cromResult = runCatching {
+                val varDecls = buildString {
+                    append("${'$'}prefix: String!, ${'$'}first: Int!")
+                    cleanTags.indices.forEach { idx -> append(", ${'$'}t$idx: String!") }
                 }
-            """.trimIndent(),
-            variables = buildJsonObject {
-                put("prefix", "$cromBase/")
-                put("tag", cleanTag)
-                put("first", limit)
-            },
-            settings = settings
-        )
-        val edges = data["pages"]?.jsonObject?.get("edges") as? JsonArray ?: return emptyList()
-        return edges.mapNotNull { edge ->
-            edge.jsonObject["node"]?.jsonObject?.let { mapCromNode(it, site.id, settings) }
+                val andClauses = buildString {
+                    append("{ url: { startsWith: ${'$'}prefix } }")
+                    cleanTags.indices.forEach { idx ->
+                        append(", { wikidotInfo: { tags: { eq: ${'$'}t$idx } } }")
+                    }
+                }
+                val data = cromQuery(
+                    query = """
+                        query ByTags($varDecls) {
+                          pages(
+                            first: ${'$'}first,
+                            sort: { key: RATING, order: DESC },
+                            filter: { _and: [ $andClauses ] }
+                          ) {
+                            edges {
+                              node {
+                                url
+                                wikidotInfo { title rating tags createdAt }
+                                alternateTitles { title }
+                              }
+                            }
+                          }
+                        }
+                    """.trimIndent(),
+                    variables = buildJsonObject {
+                        put("prefix", "$cromBase/")
+                        put("first", limit)
+                        cleanTags.forEachIndexed { idx, t -> put("t$idx", t) }
+                    },
+                    settings = settings
+                )
+                val edges = data["pages"]?.jsonObject?.get("edges") as? JsonArray ?: return@runCatching emptyList()
+                edges.mapNotNull { edge ->
+                    edge.jsonObject["node"]?.jsonObject?.let { mapCromNode(it, site.id, settings) }
+                }
+            }.getOrNull()
+
+            if (cromResult != null) return cromResult
         }
+
+        // Wikidot native fallback for single-tag queries or sites without Crom indexing
+        val primaryTag = cleanTags.first()
+        return runCatching {
+            val encoded = URLEncoder.encode(primaryTag, "UTF-8").replace("+", "%20")
+            val url = "${settings.baseUrlFor(site.id)}/system:page-tags/tag/$encoded"
+            val (_, html) = fetchRawHtml(url)
+            ScpHtmlParser.parseWikidotTagPagesFallback(html, site.id, primaryTag, settings).take(limit)
+        }.getOrDefault(emptyList())
     }
+
+    suspend fun fetchSiteTagCloud(siteId: String, settings: AppSettings): List<SiteTagInfo> =
+        withContext(Dispatchers.IO) {
+            val site = SiteRegistry.get(siteId)
+            val url = "${settings.baseUrlFor(site.id)}/system:page-tags"
+            val (code, html) = fetchRawHtml(url)
+            if (code !in 200..299 || html.isBlank()) {
+                throw IOException("标签中心加载失败 (HTTP $code)")
+            }
+            ScpHtmlParser.parsePageTagsCloud(html)
+        }
 
     suspend fun getRandomPage(
         siteId: String,

@@ -193,8 +193,85 @@ class ScpHtmlParserTest {
         assertTrue(CatalogRangeHelper.matchesBucket(entries[2], 100))
         assertFalse(CatalogRangeHelper.matchesBucket(entries[0], 100))
 
-        assertTrue(GitHubUpdater.isNewerVersion("v1.0.4", "1.0.3"))
-        assertFalse(GitHubUpdater.isNewerVersion("1.0.3", "1.0.3"))
-        assertFalse(GitHubUpdater.isNewerVersion("v1.0.2", "1.0.3"))
+        assertTrue(GitHubUpdater.isNewerVersion("v1.0.5", "1.0.4"))
+        assertFalse(GitHubUpdater.isNewerVersion("1.0.4", "1.0.4"))
+        assertFalse(GitHubUpdater.isNewerVersion("v1.0.3", "1.0.4"))
+    }
+
+    @Test
+    fun `resolveSmartQuery parses tag queries and page-tags URLs`() {
+        assertEquals(
+            SmartQueryIntent.SearchTags("zh-cn", listOf("模因")),
+            ScpHtmlParser.resolveSmartQuery("#模因", "zh-cn")
+        )
+        assertEquals(
+            SmartQueryIntent.SearchTags("zh-cn", listOf("原创", "keter")),
+            ScpHtmlParser.resolveSmartQuery("#原创 #Keter", "zh-cn")
+        )
+        assertEquals(
+            SmartQueryIntent.SearchTags("zh-cn", listOf("逆模因")),
+            ScpHtmlParser.resolveSmartQuery("https://scp-wiki-cn.wikidot.com/system:page-tags/tag/%E9%80%86%E6%A8%A1%E5%9B%A0", "zh-cn")
+        )
+        assertEquals(
+            "zh-cn" to "jonathan-ball-s-proposal",
+            ScpHtmlParser.detectSiteFromUrl("https://scp-wiki-cn.wdfiles.com/jonathan-ball-s-proposal")
+        )
+        assertEquals("原创", ScpHtmlParser.extractTagFromPageTagsSlug("system:page-tags/tag/%E5%8E%9F%E5%88%9B"))
+    }
+
+    @Test
+    fun `parsePageTagsCloud deduplicates and sorts by weight descending`() {
+        val html = """
+            <html><body><div id="page-content">
+              <a class="tag" style="font-size: 95%" href="/system:page-tags/tag/safe">safe</a>
+              <a class="tag" style="font-size: 210%" href="/system:page-tags/tag/%E5%8E%9F%E5%88%9B">原创</a>
+              <a class="tag" style="font-size: 140%" href="/system:page-tags/tag/safe">safe</a>
+              <a class="tag" style="font-size: 180%" href="/system:page-tags/tag/_cc">_cc</a>
+            </div></body></html>
+        """.trimIndent()
+        val parsed = ScpHtmlParser.parsePageTagsCloud(html)
+        assertEquals(listOf("原创", "safe"), parsed.map { it.tag })
+        assertEquals(140f, parsed[1].weight)
+    }
+
+    @Test
+    fun `parseArticleHtml detects head module css, preserves toc ids, and falls back static 001 tab`() {
+        val bigHeadCss = ".canon-block { display: grid; padding: 1rem; }\n".repeat(25)
+        val html = """
+            <html>
+              <head>
+                <style>@import url(https://scp-wiki-cn.wdfiles.com/local--code/theme%3Aad-astra/1);</style>
+                <style>$bigHeadCss</style>
+              </head>
+              <body>
+                <div id="page-title">SCP-001</div>
+                <div id="page-content">
+                  <h1 id="toc0">最高机密</h1>
+                  <div class="yui-navset">
+                    <ul class="yui-nav">
+                      <li class="selected"><a href="javascript:;"><em>随机</em></a></li>
+                      <li><a href="javascript:;"><em>按时间</em></a></li>
+                    </ul>
+                    <div class="yui-content">
+                      <div id="wiki-tab-0-0"><iframe src="/scp-001/html/test"></iframe></div>
+                      <div id="wiki-tab-0-1" style="display:none">
+                        <p><a href="/p1">1</a><a href="/p2">2</a><a href="/p3">3</a><a href="/p4">4</a><a href="/p5">5</a></p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val article = ScpHtmlParser.parseArticleHtml(
+            rawHtml = html,
+            site = "zh-cn",
+            slug = "scp-001",
+            url = "https://scp-wiki-cn.wikidot.com/scp-001"
+        )
+        assertTrue(article.hasComplexCss)
+        assertEquals("toc0", article.toc.first().id)
+        assertTrue(article.cleanHtml.contains("""<li class="selected"><a href="javascript:;"><em>按时间</em></a></li>"""))
     }
 }
