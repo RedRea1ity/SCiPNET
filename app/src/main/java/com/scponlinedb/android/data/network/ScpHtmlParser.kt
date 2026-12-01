@@ -80,9 +80,20 @@ object ScpHtmlParser {
         if (trimmed.startsWith("//")) {
             return "https:$trimmed"
         }
-        return runCatching {
+        val resolved = runCatching {
             URI("${baseUrl.trimEnd('/')}/").resolve(trimmed).toString()
         }.getOrDefault(trimmed)
+        return upgradeWdfilesToHttps(resolved)
+    }
+
+    private fun upgradeWdfilesToHttps(url: String): String {
+        return if (url.startsWith("http://", ignoreCase = true) &&
+            (url.contains(".wdfiles.com/", ignoreCase = true) || url.contains("//wdfiles.com/", ignoreCase = true))
+        ) {
+            "https://" + url.substring(7)
+        } else {
+            url
+        }
     }
 
     private fun padScpNumber(num: String): String =

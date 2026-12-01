@@ -2,10 +2,12 @@ package com.scponlinedb.android.ui.reader
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -101,6 +103,8 @@ import com.scponlinedb.android.ui.components.DossierMessageBox
 import com.scponlinedb.android.ui.components.OriginBranchBadge
 import com.scponlinedb.android.ui.components.RatingBadge
 import com.scponlinedb.android.ui.components.SiteBadge
+import com.scponlinedb.android.ui.components.WikidotConnectionErrorView
+import com.scponlinedb.android.ui.components.WikidotErrorInfo
 import com.scponlinedb.android.ui.theme.LocalScpPalette
 import com.scponlinedb.android.ui.theme.isDarkThemeResolved
 import kotlin.math.roundToInt
@@ -112,6 +116,7 @@ fun ReaderScreen(
     assetLoader: WebViewAssetLoader,
     onNavigateBack: () -> Unit,
     onNavigateToArticle: (site: String, slug: String) -> Unit,
+    onOpenTerminalSettings: () -> Unit,
     onOpenTagSearch: (site: String, tag: String) -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -123,6 +128,7 @@ fun ReaderScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var webProgress by remember { mutableIntStateOf(0) }
+    var webError by remember(state.site, state.slug, state.activeMode) { mutableStateOf<WikidotErrorInfo?>(null) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showTocSheet by remember { mutableStateOf(false) }
     var showFindBar by remember { mutableStateOf(false) }
@@ -139,7 +145,7 @@ fun ReaderScreen(
         if (showFindBar) {
             showFindBar = false
             wv?.clearMatches()
-        } else if (state.activeMode == ActiveRenderMode.ORIGINAL && wv != null && wv.canGoBack()) {
+        } else if (webError == null && state.activeMode == ActiveRenderMode.ORIGINAL && wv != null && wv.canGoBack()) {
             wv.goBack()
         } else {
             onNavigateBack()
@@ -284,6 +290,7 @@ fun ReaderScreen(
                             contentDescription = "刷新",
                             tint = palette.inkSecondary,
                             onClick = {
+                                webError = null
                                 if (state.activeMode == ActiveRenderMode.ORIGINAL) {
                                     webViewRef?.reload()
                                 } else {
@@ -353,16 +360,21 @@ fun ReaderScreen(
                 }
 
                 state.error != null && state.activeMode == ActiveRenderMode.CLEAN -> {
-                    Box(modifier = Modifier.padding(16.dp)) {
-                        DossierMessageBox(
-                            title = "档案获取失败",
-                            message = state.error ?: "请检查网络连接或镜像源配置",
-                            primaryLabel = "重试加载",
-                            onPrimaryClick = { viewModel.refreshOnline() },
-                            secondaryLabel = "尝试原版网页模式",
-                            onSecondaryClick = { viewModel.switchMode(ActiveRenderMode.ORIGINAL) }
-                        )
-                    }
+                    WikidotConnectionErrorView(
+                        error = WikidotErrorInfo(
+                            errorCode = -1,
+                            rawDescription = state.error ?: "请检查网络连接或镜像源配置",
+                            failingUrl = state.url.ifBlank { "${settings.baseUrlFor(state.site)}/${state.slug}" }
+                        ),
+                        targetLabel = "${SiteRegistry.get(state.site).displayName} · /${state.slug}",
+                        onRetry = { viewModel.refreshOnline() },
+                        onSwitchToClean = null,
+                        onOpenTerminalSettings = onOpenTerminalSettings,
+                        onOpenExternal = {
+                            val target = state.url.ifBlank { "${settings.baseUrlFor(state.site)}/${state.slug}" }
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
+                        }
+                    )
                 }
 
                 state.article?.notFound == true && state.activeMode == ActiveRenderMode.CLEAN -> {
@@ -380,35 +392,64 @@ fun ReaderScreen(
                 }
 
                 else -> {
-                    ReaderWebViewHost(
-                        site = state.site,
-                        slug = state.slug,
-                        url = state.url,
-                        article = state.article,
-                        activeMode = state.activeMode,
-                        settings = settings,
-                        isDark = isDark,
-                        savedScrollRatio = state.savedScrollRatio,
-                        assetLoader = assetLoader,
-                        onWebViewReady = { webViewRef = it },
-                        onProgressChanged = { webProgress = it },
-                        onOpenInternalArticle = { nextSite, nextSlug ->
-                            onNavigateToArticle(nextSite, nextSlug)
-                        },
-                        onSwitchToOriginal = {
-                            viewModel.switchMode(ActiveRenderMode.ORIGINAL)
-                        },
-                        onTagClick = { tag -> onOpenTagSearch(state.site, tag) },
-                        onLivePageMeta = { title, rating, alreadyDark ->
-                            viewModel.onLivePageMeta(title, rating, alreadyDark)
-                        },
-                        onScrollProgress = { ratio -> viewModel.onScrollProgress(ratio) },
-                        onOpenExternalUrl = { extUrl ->
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(extUrl)))
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        ReaderWebViewHost(
+                            site = state.site,
+                            slug = state.slug,
+                            url = state.url,
+                            article = state.article,
+                            activeMode = state.activeMode,
+                            settings = settings,
+                            isDark = isDark,
+                            savedScrollRatio = state.savedScrollRatio,
+                            assetLoader = assetLoader,
+                            onWebViewReady = { webViewRef = it },
+                            onProgressChanged = { webProgress = it },
+                            onWebErrorChange = { webError = it },
+                            onOpenInternalArticle = { nextSite, nextSlug ->
+                                onNavigateToArticle(nextSite, nextSlug)
+                            },
+                            onSwitchToOriginal = {
+                                viewModel.switchMode(ActiveRenderMode.ORIGINAL)
+                            },
+                            onTagClick = { tag -> onOpenTagSearch(state.site, tag) },
+                            onLivePageMeta = { title, rating, alreadyDark ->
+                                viewModel.onLivePageMeta(title, rating, alreadyDark)
+                            },
+                            onScrollProgress = { ratio -> viewModel.onScrollProgress(ratio) },
+                            onOpenExternalUrl = { extUrl ->
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(extUrl)))
+                                }
                             }
+                        )
+
+                        val activeError = webError
+                        if (activeError != null && state.activeMode == ActiveRenderMode.ORIGINAL) {
+                            WikidotConnectionErrorView(
+                                error = activeError,
+                                targetLabel = "${SiteRegistry.get(state.site).displayName} · /${state.slug}",
+                                onRetry = {
+                                    webError = null
+                                    val wv = webViewRef
+                                    if (wv != null && state.url.isNotBlank()) {
+                                        wv.loadUrl(state.url)
+                                    } else {
+                                        wv?.reload()
+                                    }
+                                },
+                                onSwitchToClean = {
+                                    webError = null
+                                    viewModel.switchMode(ActiveRenderMode.CLEAN)
+                                },
+                                onOpenTerminalSettings = onOpenTerminalSettings,
+                                onOpenExternal = {
+                                    val target = activeError.failingUrl.ifBlank { state.url }
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
+                                }
+                            )
                         }
-                    )
+                    }
                 }
             }
         }
@@ -505,6 +546,7 @@ private fun ReaderWebViewHost(
     assetLoader: WebViewAssetLoader,
     onWebViewReady: (WebView) -> Unit,
     onProgressChanged: (Int) -> Unit,
+    onWebErrorChange: (WikidotErrorInfo?) -> Unit,
     onOpenInternalArticle: (String, String) -> Unit,
     onSwitchToOriginal: () -> Unit,
     onTagClick: (String) -> Unit,
@@ -514,6 +556,7 @@ private fun ReaderWebViewHost(
 ) {
     val palette = LocalScpPalette.current
     val lastRenderKey = remember { mutableStateOf("") }
+    val failedIframeUrls = remember { mutableSetOf<String>() }
     val bridgeHolder = remember { mutableStateOf<NativeBridgeCallbacks?>(null) }
 
     bridgeHolder.value = NativeBridgeCallbacks(
@@ -702,6 +745,44 @@ private fun ReaderWebViewHost(
                     return false
                 }
 
+                override fun onPageStarted(view: WebView?, startedUrl: String?, favicon: Bitmap?) {
+                    super.onPageStarted(view, startedUrl, favicon)
+                    if (!startedUrl.isNullOrBlank() && startedUrl != "about:blank") {
+                        onWebErrorChange(null)
+                        failedIframeUrls.clear()
+                    }
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    val failingUrl = request?.url?.toString().orEmpty()
+                    if (failingUrl.isBlank() || failingUrl == "about:blank") return
+                    val code = error?.errorCode ?: -1
+                    val desc = error?.description?.toString().orEmpty()
+
+                    if (request?.isForMainFrame == true) {
+                        if (activeMode == ActiveRenderMode.ORIGINAL) {
+                            onWebErrorChange(
+                                WikidotErrorInfo(
+                                    errorCode = code,
+                                    rawDescription = desc,
+                                    failingUrl = failingUrl
+                                )
+                            )
+                        }
+                    } else if (view != null && activeMode == ActiveRenderMode.ORIGINAL) {
+                        failedIframeUrls.add(failingUrl)
+                        view.evaluateJavascript(
+                            OriginalWebViewInjector.buildIsolateFailedIframeScript(failingUrl),
+                            null
+                        )
+                    }
+                }
+
                 override fun onPageCommitVisible(view: WebView?, committedUrl: String?) {
                     super.onPageCommitVisible(view, committedUrl)
                     if (view != null && activeMode == ActiveRenderMode.ORIGINAL) {
@@ -730,7 +811,21 @@ private fun ReaderWebViewHost(
                             lineHeight = settings.lineHeight
                         )
                         view.evaluateJavascript(script, null)
-                        view.postDelayed({ view.evaluateJavascript(script, null) }, 450L)
+                        failedIframeUrls.forEach { badIframe ->
+                            view.evaluateJavascript(
+                                OriginalWebViewInjector.buildIsolateFailedIframeScript(badIframe),
+                                null
+                            )
+                        }
+                        view.postDelayed({
+                            view.evaluateJavascript(script, null)
+                            failedIframeUrls.forEach { badIframe ->
+                                view.evaluateJavascript(
+                                    OriginalWebViewInjector.buildIsolateFailedIframeScript(badIframe),
+                                    null
+                                )
+                            }
+                        }, 450L)
                     }
                     if (view != null && savedScrollRatio > 0.03f) {
                         view.postDelayed({

@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 浅色档案模式启动底色：避免冷启动瞬间闪黑 -->
-    <style name="Theme.SCPOnlineDatabase" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#F2F1ED</item>
+    <!-- 深空黑启动底色：衔接 SCiPNET 开机动画，避免冷启动闪白 -->
+    <style name="Theme.SCPOnlineDatabase" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#030409</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>

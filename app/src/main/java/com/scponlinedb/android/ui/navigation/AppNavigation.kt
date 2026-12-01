@@ -1,8 +1,13 @@
 package com.scponlinedb.android.ui.navigation
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +54,7 @@ import com.scponlinedb.android.AppContainer
 import com.scponlinedb.android.ui.auth.WikidotLoginScreen
 import com.scponlinedb.android.ui.catalog.CatalogScreen
 import com.scponlinedb.android.ui.catalog.CatalogViewModel
+import com.scponlinedb.android.ui.components.BootSplashOverlay
 import com.scponlinedb.android.ui.home.HomeScreen
 import com.scponlinedb.android.ui.home.HomeViewModel
 import com.scponlinedb.android.ui.reader.ReaderScreen
@@ -85,6 +92,7 @@ fun AppNavigation(container: AppContainer) {
     val showBottomBar = MainTab.all.any { it.route == currentRoute }
     val palette = LocalScpPalette.current
 
+    var showBootSplash by rememberSaveable { mutableStateOf(true) }
     var pendingTagFilter by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val homeViewModel: HomeViewModel = viewModel(
@@ -260,6 +268,15 @@ fun AppNavigation(container: AppContainer) {
                         assetLoader = container.cacheManager.assetLoader,
                         onNavigateBack = { navController.popBackStack() },
                         onNavigateToArticle = openArticle,
+                        onOpenTerminalSettings = {
+                            navController.navigate(MainTab.Terminal.route) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
                         onOpenTagSearch = { tagSite, tag ->
                             pendingTagFilter = tagSite to tag
                             navController.navigate(MainTab.Home.route) {
@@ -276,10 +293,32 @@ fun AppNavigation(container: AppContainer) {
                     WikidotLoginScreen(
                         authManager = container.authManager,
                         onLoginFinished = { navController.popBackStack() },
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        onOpenTerminalSettings = {
+                            navController.navigate(MainTab.Terminal.route) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
                     )
                 }
             }
         }
+    }
+
+    AnimatedVisibility(
+        visible = showBootSplash,
+        enter = EnterTransition.None,
+        exit = fadeOut(
+            animationSpec = tween(durationMillis = 460, easing = FastOutSlowInEasing)
+        ) + scaleOut(
+            targetScale = 1.03f,
+            animationSpec = tween(durationMillis = 460, easing = FastOutSlowInEasing)
+        )
+    ) {
+        BootSplashOverlay(onFinished = { showBootSplash = false })
     }
 }

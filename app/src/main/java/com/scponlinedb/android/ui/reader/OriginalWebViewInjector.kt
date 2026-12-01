@@ -67,6 +67,8 @@ object OriginalWebViewInjector {
                 }
 
                 styleEl.textContent = '';
+                var oldFb = document.getElementById('scp-fallback-typography');
+                if (oldFb) oldFb.remove();
                 var pageAlreadyDark = detectDarkThemePage();
                 var applyDarkInvert = ${isDarkTheme} && ${smartDarkAdapt} && !pageAlreadyDark;
 
@@ -206,31 +208,85 @@ object OriginalWebViewInjector {
 
                 styleEl.textContent = rules.join('\n');
 
-                // Ensure embedded/lazy/hotlink images load cleanly inside Android WebView
+                // Ensure embedded/lazy/hotlink/HTTP wdfiles images load cleanly inside Android WebView
                 (function fixImages() {
                   var imgs = document.querySelectorAll('img');
                   for (var i = 0; i < imgs.length; i++) {
                     var im = imgs[i];
-                    if (im.dataset && im.dataset.src && !im.getAttribute('src')) {
-                      im.src = im.dataset.src;
+                    var src = im.getAttribute('src') || (im.dataset && im.dataset.src) || '';
+                    if (src.indexOf('http://') === 0 && src.toLowerCase().indexOf('wdfiles.com/') >= 0) {
+                      src = 'https://' + src.substring(7);
+                      im.setAttribute('src', src);
+                    } else if (src && !im.getAttribute('src')) {
+                      im.src = src;
                     }
                     try { im.loading = 'eager'; } catch (_) {}
                     try { im.referrerPolicy = 'no-referrer'; } catch (_) {}
                     if (!im.__scpErrBound) {
                       im.__scpErrBound = true;
                       im.addEventListener('error', function() {
-                        if (this.__scpRetried) return;
-                        this.__scpRetried = true;
                         var cur = this.getAttribute('src') || '';
-                        if (cur.indexOf('http://') === 0) {
-                          this.src = 'https://' + cur.substring(7);
-                        } else if (cur.indexOf('https://') === 0 && cur.indexOf('wdfiles.com') >= 0) {
-                          this.referrerPolicy = 'no-referrer';
-                          var sep = cur.indexOf('?') >= 0 ? '&' : '?';
-                          this.src = cur + sep + '_scp_retry=1';
+                        var count = parseInt(this.getAttribute('data-scp-retry') || '0', 10);
+                        if (count === 0) {
+                          this.setAttribute('data-scp-retry', '1');
+                          if (cur.indexOf('http://') === 0) {
+                            this.src = 'https://' + cur.substring(7);
+                            return;
+                          }
+                          if (cur.indexOf('https://') === 0 && cur.toLowerCase().indexOf('wdfiles.com/') >= 0) {
+                            this.referrerPolicy = 'no-referrer';
+                            var sep = cur.indexOf('?') >= 0 ? '&' : '?';
+                            this.src = cur + sep + '_scp_r=1';
+                            return;
+                          }
+                        } else if (count === 1 && cur.indexOf('https://') === 0 && cur.toLowerCase().indexOf('wdfiles.com/') >= 0) {
+                          this.setAttribute('data-scp-retry', '2');
+                          this.src = 'http://' + cur.substring(8);
+                          return;
+                        }
+                        if (!this.getAttribute('data-scp-fallback-applied')) {
+                          this.setAttribute('data-scp-fallback-applied', '1');
+                          this.style.setProperty('display', 'none', 'important');
+                          var alt = (this.getAttribute('alt') || '图片资源').trim();
+                          var badge = document.createElement('div');
+                          badge.style.cssText = 'padding:8px 10px;margin:4px 0;border:1px dashed #6E7685;border-radius:3px;font-size:12px;color:#8D94A2;background:rgba(128,128,128,0.08);text-align:center;';
+                          badge.textContent = '[ 图片资源暂不可达: ' + alt + ' ]';
+                          if (this.parentNode) this.parentNode.insertBefore(badge, this.nextSibling);
                         }
                       });
                     }
+                  }
+                })();
+
+                // Provide clean readable baseline only when site CSS failed to load completely
+                (function repairBrokenChromeAndCss() {
+                  var activeRuleGroups = 0;
+                  try {
+                    for (var s = 0; s < document.styleSheets.length; s++) {
+                      var sheet = document.styleSheets[s];
+                      var ownerId = sheet.ownerNode ? (sheet.ownerNode.id || '') : '';
+                      if (ownerId === styleId || ownerId === 'scp-fallback-typography') continue;
+                      var href = sheet.href || '';
+                      if (href.indexOf('sigma') >= 0 || href.indexOf('wdfiles') >= 0 || href.indexOf('cloudfront') >= 0 || href.indexOf('wikidot') >= 0 || href.indexOf('github.io') >= 0) {
+                        activeRuleGroups++;
+                      } else if (!href) {
+                        try {
+                          if (sheet.cssRules && sheet.cssRules.length > 0) activeRuleGroups++;
+                        } catch (_) {}
+                      }
+                    }
+                  } catch (_) {}
+                  if (activeRuleGroups === 0 && !document.getElementById('scp-fallback-typography')) {
+                    var fb = document.createElement('style');
+                    fb.id = 'scp-fallback-typography';
+                    fb.textContent =
+                      'body, #container-wrap, #main-content { font-family: -apple-system, "Noto Sans SC", sans-serif !important; line-height: 1.72 !important; ' +
+                      (${isDarkTheme} ? 'background-color: #111318 !important; color: #E2E5EB !important;' : 'background-color: #F6F4EF !important; color: #1B1D22 !important;') +
+                      '}' +
+                      '#page-content { padding: 4px 2px !important; }' +
+                      'a { color: ' + (${isDarkTheme} ? '#F05D68' : '#9E1420') + ' !important; }' +
+                      'blockquote { border-left: 3px solid #9E1420; padding: 10px 12px; margin: 12px 0; background: ' + (${isDarkTheme} ? '#191C24' : '#ECE8DF') + '; }';
+                    (document.head || document.documentElement).appendChild(fb);
                   }
                 })();
 
@@ -309,6 +365,47 @@ object OriginalWebViewInjector {
               var maxY = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
               var target = Math.round(maxY * $clamped);
               if (target > 40) window.scrollTo(0, target);
+            })();
+        """.trimIndent()
+    }
+
+    /**
+     * Replaces or hides sub-frame iframes (e.g. styleFrame, interwiki, credit:backmodule)
+     * that failed to load so Chromium's default gray "Webpage not available" robot error
+     * never leaks inside the article body.
+     */
+    fun buildIsolateFailedIframeScript(failingUrl: String): String {
+        val escaped = failingUrl
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\n", "")
+            .replace("\r", "")
+        return """
+            (function() {
+              try {
+                var target = '$escaped';
+                var pathPart = target.replace(/^https?:\/\/[^/]+/i, '').split('?')[0];
+                var hostPart = (target.match(/^https?:\/\/([^/]+)/i) || [,'wdfiles.com'])[1];
+                var frames = document.querySelectorAll('iframe');
+                for (var i = 0; i < frames.length; i++) {
+                  var f = frames[i];
+                  var src = f.getAttribute('src') || '';
+                  var match = (pathPart && src.indexOf(pathPart) >= 0) || (src.indexOf(hostPart) >= 0);
+                  if (!match) continue;
+                  var isStyleOrHidden = src.indexOf('styleFrame') >= 0 ||
+                    src.indexOf('interwiki') >= 0 ||
+                    window.getComputedStyle(f).display === 'none' ||
+                    f.offsetHeight <= 4;
+                  f.style.setProperty('display', 'none', 'important');
+                  if (!isStyleOrHidden && !f.getAttribute('data-scp-iframe-isolated')) {
+                    f.setAttribute('data-scp-iframe-isolated', '1');
+                    var note = document.createElement('div');
+                    note.style.cssText = 'margin:6px 0;padding:7px 10px;border:1px dashed #6E7685;border-radius:3px;font-family:monospace;font-size:11.5px;color:#8D94A2;background:rgba(128,128,128,0.08);';
+                    note.textContent = '// 内嵌扩展模块 [' + hostPart + '] 暂不可达 · 已由 SCiPNET 安全隔离';
+                    if (f.parentNode) f.parentNode.insertBefore(note, f.nextSibling);
+                  }
+                }
+              } catch (e) {}
             })();
         """.trimIndent()
     }
