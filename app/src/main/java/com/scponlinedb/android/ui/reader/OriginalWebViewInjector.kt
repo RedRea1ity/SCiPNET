@@ -78,6 +78,16 @@ object OriginalWebViewInjector {
                   'html, body { max-width: 100vw; overflow-x: hidden; -webkit-text-size-adjust: 100%; }' +
                   '#page-content img { max-width: 100%; height: auto; }' +
                   '#page-content table { max-width: 100%; }'
+                )
+
+                // Always drop ad slots — they never belong in a reading view and
+                // some creatives paint a large translucent block over the article.
+                rules.push(
+                  '[id^="wad-"], [id*="nitro"], [id^="google_ads"], ins.adsbygoogle, ' +
+                  '#header-extra-div-1, #header-extra-div-2, #header-extra-div-3, ' +
+                  '.wd-adunit, #ad-container, #bottom-area, #skrollr-body > .ad-slot {' +
+                  '  display: none !important;' +
+                  '}'
                 );
 
                 // Gentle font-size scaling only when user moves off default 16sp
@@ -94,9 +104,15 @@ object OriginalWebViewInjector {
                 if (${simplifyChrome}) {
                   rules.push(
                     '#header, #side-bar, #footer, #license-area, #navi-bar, #navi-bar-shadow, ' +
-                    '.wd-adunit, #footer-bar, #extrac-div-1, #extrac-div-2, #extrac-div-3 {' +
+                    '.wd-adunit, #footer-bar, #extrac-div-1, #extrac-div-2, #extrac-div-3, ' +
+                    '#top-bar, #search-top-box {' +
                     '  display: none !important;' +
                     '}' +
+                    // Sigma-9 (SCP-CN 默认主题) 的 #container-wrap 顶部带一条深色装饰带：
+                    // 网页版靠 #content-wrap 的上外边距把正文推到深色带下方，而我们把外边距
+                    // 归零后正文正好压在深色带上，浅色下看起来像"半透明黑块盖住正文"，
+                    // 深色反色后又变成浅粉色脏块。这里直接把该装饰图去掉。
+                    (pageAlreadyDark ? '' : '#container-wrap { background-image: none !important; }') +
                     '#content-wrap {' +
                     '  margin: 0 auto !important;' +
                     '  padding: 12px 14px 48px !important;' +

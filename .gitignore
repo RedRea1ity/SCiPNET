@@ -12,3 +12,7 @@
 *.keystore
 keystore.properties
 .kotlin/
+
+# 本地诊断与测试产物
+.diag/
+shots/
