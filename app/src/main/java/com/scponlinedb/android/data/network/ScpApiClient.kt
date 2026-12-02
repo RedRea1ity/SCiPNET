@@ -2,6 +2,7 @@ package com.scponlinedb.android.data.network
 
 import com.scponlinedb.android.data.model.AppSettings
 import com.scponlinedb.android.data.model.ConnectivityResult
+import com.scponlinedb.android.data.model.ForumThreadPage
 import com.scponlinedb.android.data.model.OriginBranch
 import com.scponlinedb.android.data.model.ScpArticle
 import com.scponlinedb.android.data.model.SearchPageItem
@@ -24,11 +25,13 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
@@ -68,23 +71,185 @@ class ScpApiClient(
 
     suspend fun downloadBytes(url: String, maxBytes: Long = 12L * 1024L * 1024L): Pair<ByteArray, String>? =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val request = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", USER_AGENT)
-                    .get()
-                    .build()
-                okHttpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use null
-                    val body = response.body ?: return@use null
-                    val contentLength = body.contentLength()
-                    if (contentLength > maxBytes) return@use null
-                    val bytes = body.bytes()
-                    if (bytes.isEmpty() || bytes.size.toLong() > maxBytes) return@use null
-                    bytes to response.header("Content-Type").orEmpty()
-                }
-            }.getOrNull()
+            fetchImageWithFallbackBlocking(url, referer = null, maxBytes = maxBytes)
         }
+
+    /**
+     * Blocking image fetcher with multi-candidate fallback (legacy SCP domains, HTTP<->HTTPS,
+     * wdfiles.com<->wikidot.com, and with/without Referer) used by WebView shouldInterceptRequest
+     * proxy fallback and offline image localization.
+     */
+    fun fetchImageWithFallbackBlocking(
+        rawUrl: String,
+        referer: String? = null,
+        maxBytes: Long = 12L * 1024L * 1024L
+    ): Pair<ByteArray, String>? {
+        val candidates = buildImageFallbackCandidates(rawUrl)
+        val refererOptions = buildList {
+            add(null)
+            if (!referer.isNullOrBlank()) add(referer)
+            add("https://scp-wiki-cn.wikidot.com/")
+        }.distinct()
+
+        for (candidate in candidates) {
+            for (ref in refererOptions) {
+                val fetched = runCatching {
+                    val builder = Request.Builder()
+                        .url(candidate)
+                        .header("User-Agent", USER_AGENT)
+                        .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                        .get()
+                    if (!ref.isNullOrBlank()) {
+                        builder.header("Referer", ref)
+                    }
+                    okHttpClient.newCall(builder.build()).execute().use { response ->
+                        if (!response.isSuccessful) return@use null
+                        val contentType = response.header("Content-Type").orEmpty()
+                        if (contentType.startsWith("text/html", ignoreCase = true)) return@use null
+                        val body = response.body ?: return@use null
+                        val contentLength = body.contentLength()
+                        if (contentLength > maxBytes) return@use null
+                        val bytes = body.bytes()
+                        if (bytes.isEmpty() || bytes.size.toLong() > maxBytes) return@use null
+                        val resolvedMime = normalizeImageMime(candidate, contentType, bytes)
+                        bytes to resolvedMime
+                    }
+                }.getOrNull()
+                if (fetched != null) return fetched
+            }
+        }
+        return null
+    }
+
+    private fun buildImageFallbackCandidates(rawUrl: String): List<String> {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return emptyList()
+        }
+        val list = linkedSetOf<String>()
+        val normalized = ScpHtmlParser.normalizeImageUrl(trimmed, "https://scp-wiki-cn.wikidot.com")
+        list.add(normalized)
+        list.add(trimmed)
+
+        fun addSwaps(u: String) {
+            if (u.startsWith("https://", ignoreCase = true)) {
+                list.add("http://" + u.substring(8))
+            } else if (u.startsWith("http://", ignoreCase = true)) {
+                list.add("https://" + u.substring(7))
+            }
+            val wdMatch = Regex("""^(https?://)([a-z0-9-]+)\.wdfiles\.com(/local--files/.*)$""", RegexOption.IGNORE_CASE).find(u)
+            if (wdMatch != null) {
+                val sub = wdMatch.groupValues[2]
+                val path = wdMatch.groupValues[3]
+                list.add("https://$sub.wikidot.com$path")
+                list.add("http://$sub.wikidot.com$path")
+                list.add("http://$sub.wdfiles.com$path")
+            }
+            val wikiMatch = Regex("""^(https?://)([a-z0-9-]+)\.wikidot\.com(/local--files/.*)$""", RegexOption.IGNORE_CASE).find(u)
+            if (wikiMatch != null) {
+                val sub = wikiMatch.groupValues[2]
+                val path = wikiMatch.groupValues[3]
+                list.add("https://$sub.wdfiles.com$path")
+                list.add("http://$sub.wdfiles.com$path")
+            }
+        }
+
+        addSwaps(normalized)
+        addSwaps(trimmed)
+        return list.toList()
+    }
+
+    private fun normalizeImageMime(url: String, headerMime: String, bytes: ByteArray): String {
+        val cleanHeader = headerMime.substringBefore(';').trim().lowercase()
+        if (cleanHeader.startsWith("image/")) return cleanHeader
+        // Sniff common image magic headers in case Wikidot serves application/octet-stream
+        if (bytes.size >= 4) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            val b2 = bytes[2].toInt() and 0xFF
+            val b3 = bytes[3].toInt() and 0xFF
+            if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) return "image/png"
+            if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) return "image/jpeg"
+            if (b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38) return "image/gif"
+            if (bytes.size >= 12 && b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46 &&
+                bytes[8].toInt().toChar() == 'W' && bytes[9].toInt().toChar() == 'E'
+            ) return "image/webp"
+        }
+        val lowerPath = runCatching { URI(url).path.orEmpty().lowercase() }.getOrDefault("")
+        return when {
+            lowerPath.endsWith(".png") -> "image/png"
+            lowerPath.endsWith(".jpg") || lowerPath.endsWith(".jpeg") -> "image/jpeg"
+            lowerPath.endsWith(".webp") -> "image/webp"
+            lowerPath.endsWith(".gif") -> "image/gif"
+            lowerPath.endsWith(".svg") -> "image/svg+xml"
+            else -> cleanHeader.ifBlank { "image/jpeg" }
+        }
+    }
+
+    suspend fun fetchForumComments(
+        siteId: String,
+        discussionUrl: String,
+        pageNo: Int = 1,
+        settings: AppSettings
+    ): ForumThreadPage = withContext(Dispatchers.IO) {
+        val safePage = pageNo.coerceAtLeast(1)
+        val threadId = ScpHtmlParser.extractForumThreadId(discussionUrl)
+        val baseUrl = runCatching {
+            val u = URI(discussionUrl)
+            "${u.scheme}://${u.host}"
+        }.getOrDefault(settings.baseUrlFor(siteId))
+
+        // For page 1, load the full forum thread URL directly (gets title + stats + page 1 posts)
+        if (safePage == 1) {
+            val (code, html) = fetchRawHtml(discussionUrl)
+            if (code in 200..299 && html.isNotBlank()) {
+                val parsed = ScpHtmlParser.parseForumThreadHtml(html, discussionUrl, 1)
+                if (parsed.comments.isNotEmpty() || threadId.isNullOrBlank()) {
+                    return@withContext parsed
+                }
+            }
+        }
+
+        if (threadId.isNullOrBlank()) {
+            throw IOException("无法解析 Wikidot 讨论串编号")
+        }
+
+        // Wikidot ForumViewThreadPostsModule AJAX call for page 2+ (or fallback)
+        val token = "scp7token2026"
+        val ajaxUrl = "${baseUrl.trimEnd('/')}/ajax-module-connector.php"
+        val formBody = FormBody.Builder()
+            .add("moduleName", "forum/ForumViewThreadPostsModule")
+            .add("t", threadId)
+            .add("pageNo", safePage.toString())
+            .add("order", "")
+            .add("wikidot_token7", token)
+            .build()
+        val request = Request.Builder()
+            .url(ajaxUrl)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            .header("Referer", discussionUrl)
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("Cookie", "wikidot_token7=$token")
+            .post(formBody)
+            .build()
+
+        okHttpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("评论区加载失败 (HTTP ${response.code})")
+            }
+            val raw = response.body?.string().orEmpty()
+            val bodyHtml = runCatching {
+                json.parseToJsonElement(raw).jsonObject["body"]?.jsonPrimitive?.contentOrNull
+            }.getOrNull() ?: raw
+            if (bodyHtml.isBlank()) {
+                throw IOException("评论区返回为空")
+            }
+            ScpHtmlParser.parseForumThreadHtml(bodyHtml, discussionUrl, safePage)
+        }
+    }
 
     suspend fun fetchArticle(siteId: String, rawSlug: String, settings: AppSettings): ScpArticle =
         withContext(Dispatchers.IO) {

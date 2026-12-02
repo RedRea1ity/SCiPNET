@@ -74,6 +74,11 @@ class OfflineCacheManager(
         val breadcrumbs = runCatching { json.decodeFromString<List<BreadcrumbItem>>(entity.breadcrumbsJson) }.getOrDefault(emptyList())
         val toc = runCatching { json.decodeFromString<List<TocItem>>(entity.tocJson) }.getOrDefault(emptyList())
         val images = runCatching { json.decodeFromString<List<String>>(entity.imagesJson) }.getOrDefault(emptyList())
+        val baseUrl = runCatching {
+            val u = URI(entity.url)
+            "${u.scheme}://${u.host}"
+        }.getOrDefault(com.scponlinedb.android.data.model.SiteRegistry.get(entity.site).defaultBaseUrl)
+        val (discussionUrl, commentCount) = ScpHtmlParser.extractDiscussionInfo(entity.rawHtml, baseUrl)
         ScpArticle(
             site = entity.site,
             slug = entity.slug,
@@ -91,7 +96,9 @@ class OfflineCacheManager(
             rawHtml = entity.rawHtml,
             fetchedAt = entity.cachedAt,
             fromCache = true,
-            isCached = true
+            isCached = true,
+            discussionUrl = discussionUrl,
+            commentCount = commentCount
         )
     }
 

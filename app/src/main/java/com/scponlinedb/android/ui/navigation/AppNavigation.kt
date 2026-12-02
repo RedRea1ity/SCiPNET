@@ -266,6 +266,7 @@ fun AppNavigation(container: AppContainer) {
                     ReaderScreen(
                         viewModel = readerViewModel,
                         assetLoader = container.cacheManager.assetLoader,
+                        apiClient = container.apiClient,
                         onNavigateBack = { navController.popBackStack() },
                         onNavigateToArticle = openArticle,
                         onOpenTerminalSettings = {

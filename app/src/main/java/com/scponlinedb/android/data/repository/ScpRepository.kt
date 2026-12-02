@@ -7,8 +7,12 @@ import com.scponlinedb.android.data.db.HistoryDao
 import com.scponlinedb.android.data.db.HistoryEntity
 import com.scponlinedb.android.data.db.SeriesCacheDao
 import com.scponlinedb.android.data.db.SeriesCacheEntity
+import com.scponlinedb.android.data.importer.FavoriteImportResult
+import com.scponlinedb.android.data.importer.ImportedFavorite
+import com.scponlinedb.android.data.model.AppSettings
 import com.scponlinedb.android.data.model.CatalogEntry
 import com.scponlinedb.android.data.model.ConnectivityResult
+import com.scponlinedb.android.data.model.ForumThreadPage
 import com.scponlinedb.android.data.model.ScpArticle
 import com.scponlinedb.android.data.model.SearchPageItem
 import com.scponlinedb.android.data.model.SeriesCatalog
@@ -112,6 +116,63 @@ class ScpRepository(
 
     suspend fun removeFavorite(site: String, slug: String) {
         favoriteDao.deleteByKey(ScpHtmlParser.articleKey(site, slug))
+    }
+
+    suspend fun currentSettings(): AppSettings = settingsRepository.current()
+
+    suspend fun importFavorites(
+        sourceFormat: String,
+        items: List<ImportedFavorite>
+    ): FavoriteImportResult = withContext(Dispatchers.IO) {
+        var added = 0
+        var updated = 0
+        val now = System.currentTimeMillis()
+        items.forEachIndexed { idx, item ->
+            val siteId = SiteRegistry.normalizeSiteId(item.site)
+            val slug = ScpHtmlParser.normalizeSlug(item.slug)
+            val key = ScpHtmlParser.articleKey(siteId, slug)
+            val existing = favoriteDao.getByKey(key)
+            if (existing == null) {
+                favoriteDao.upsert(
+                    FavoriteEntity(
+                        articleKey = key,
+                        site = siteId,
+                        slug = slug,
+                        title = item.title.ifBlank { slug.uppercase() },
+                        rating = item.rating,
+                        groupName = item.groupName.ifBlank { "叶lf导入" },
+                        note = item.note,
+                        addedAt = item.addedAt ?: (now - idx)
+                    )
+                )
+                added++
+            } else {
+                val mergedTitle = if (existing.title.equals(existing.slug, ignoreCase = true) &&
+                    !item.title.equals(slug, ignoreCase = true) &&
+                    item.title.isNotBlank()
+                ) item.title else existing.title
+                val mergedGroup = if (existing.groupName == "默认分组" &&
+                    item.groupName.isNotBlank() &&
+                    item.groupName != "默认分组"
+                ) item.groupName else existing.groupName
+                val mergedNote = existing.note.ifBlank { item.note }
+                favoriteDao.upsert(
+                    existing.copy(
+                        title = mergedTitle,
+                        rating = existing.rating ?: item.rating,
+                        groupName = mergedGroup,
+                        note = mergedNote
+                    )
+                )
+                updated++
+            }
+        }
+        FavoriteImportResult(
+            sourceFormat = sourceFormat,
+            totalParsed = items.size,
+            addedCount = added,
+            updatedCount = updated
+        )
     }
 
     suspend fun recordHistory(
@@ -233,4 +294,7 @@ class ScpRepository(
 
     suspend fun testConnectivity(): List<ConnectivityResult> =
         apiClient.testConnectivity(settingsRepository.current())
+
+    suspend fun loadForumComments(site: String, discussionUrl: String, pageNo: Int = 1): ForumThreadPage =
+        apiClient.fetchForumComments(site, discussionUrl, pageNo, settingsRepository.current())
 }

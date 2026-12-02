@@ -318,8 +318,8 @@ fun TerminalScreen(
                                 onCheckedChange = { viewModel.setOriginalSimplifyChrome(it) }
                             )
                             SettingSwitchRow(
-                                title = "原版深色模式智能反色",
-                                subtitle = "自动检测页面亮度：暗色 SCP 主题原样保留，亮色页面智能护眼反色",
+                                title = "原版深色模式智能适配",
+                                subtitle = "自动检测页面亮度：暗色 SCP 主题原样保留，亮色页面无滤镜动态深色渲染并保护图片可见性",
                                 checked = settings.originalSmartDarkAdapt,
                                 onCheckedChange = { viewModel.setOriginalSmartDarkAdapt(it) }
                             )

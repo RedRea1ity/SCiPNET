@@ -3,6 +3,8 @@ package com.scponlinedb.android.data.network
 import com.scponlinedb.android.data.model.AppSettings
 import com.scponlinedb.android.data.model.BreadcrumbItem
 import com.scponlinedb.android.data.model.CatalogEntry
+import com.scponlinedb.android.data.model.ForumComment
+import com.scponlinedb.android.data.model.ForumThreadPage
 import com.scponlinedb.android.data.model.OriginBranch
 import com.scponlinedb.android.data.model.ScpArticle
 import com.scponlinedb.android.data.model.SearchPageItem
@@ -34,6 +36,20 @@ object ScpHtmlParser {
     private val RATING_NUMBER_REGEX = Regex("[+-]?\\d+")
     private val FOOTNOTE_TARGET_REGEX = Regex("footnote-\\d+")
     private val FOOTNOTE_BACK_REGEX = Regex("footnoteref-\\d+")
+    private val DISCUSS_COUNT_REGEX = Regex("\\((\\d+)\\)")
+    private val FORUM_THREAD_ID_REGEX = Regex("/forum/t-(\\d+)", RegexOption.IGNORE_CASE)
+    private val LEGACY_SCP_EN_FILES_REGEX = Regex(
+        """^https?://(?:www\.)?(?:scp-wiki\.net|scpwiki\.com)/local--files/""",
+        RegexOption.IGNORE_CASE
+    )
+    private val LEGACY_SCP_CN_FILES_REGEX = Regex(
+        """^https?://(?:www\.)?scp-wiki-cn\.org/local--files/""",
+        RegexOption.IGNORE_CASE
+    )
+    private val WDFILES_HTTP_REGEX = Regex(
+        """^http://([a-z0-9-]+\.wdfiles\.com/)""",
+        RegexOption.IGNORE_CASE
+    )
     private val USER_SLUG_REGEX = Regex("user:info/([^/?#]+)", RegexOption.IGNORE_CASE)
     private val PAGE_TAG_SLUG_REGEX = Regex("^system:page-tags/tag/([^/?#]+)", RegexOption.IGNORE_CASE)
     private val TAG_FONT_SIZE_REGEX = Regex("""font-size:\s*([\d.]+)""", RegexOption.IGNORE_CASE)
@@ -113,13 +129,52 @@ object ScpHtmlParser {
     }
 
     private fun upgradeWdfilesToHttps(url: String): String {
-        return if (url.startsWith("http://", ignoreCase = true) &&
-            (url.contains(".wdfiles.com/", ignoreCase = true) || url.contains("//wdfiles.com/", ignoreCase = true))
-        ) {
-            "https://" + url.substring(7)
-        } else {
-            url
+        val rewritten = when {
+            LEGACY_SCP_EN_FILES_REGEX.containsMatchIn(url) ->
+                LEGACY_SCP_EN_FILES_REGEX.replace(url, "https://scp-wiki.wdfiles.com/local--files/")
+            LEGACY_SCP_CN_FILES_REGEX.containsMatchIn(url) ->
+                LEGACY_SCP_CN_FILES_REGEX.replace(url, "https://scp-wiki-cn.wdfiles.com/local--files/")
+            WDFILES_HTTP_REGEX.containsMatchIn(url) ->
+                WDFILES_HTTP_REGEX.replace(url, "https://$1")
+            else -> url
         }
+        return if (rewritten.startsWith("http://", ignoreCase = true) &&
+            (rewritten.contains(".wdfiles.com/", ignoreCase = true) || rewritten.contains("//wdfiles.com/", ignoreCase = true))
+        ) {
+            "https://" + rewritten.substring(7)
+        } else {
+            rewritten
+        }
+    }
+
+    fun normalizeImageUrl(rawUrl: String?, baseUrl: String): String = resolveAbsoluteUrl(rawUrl, baseUrl)
+
+    fun extractForumThreadId(discussionUrl: String?): String? {
+        if (discussionUrl.isNullOrBlank()) return null
+        return FORUM_THREAD_ID_REGEX.find(discussionUrl)?.groupValues?.getOrNull(1)
+    }
+
+    fun extractDiscussionInfo(rawHtml: String, baseUrl: String): Pair<String?, Int?> {
+        if (rawHtml.isBlank()) return null to null
+        val doc = Jsoup.parse(rawHtml, baseUrl)
+        return extractDiscussionInfo(doc, baseUrl)
+    }
+
+    private fun extractDiscussionInfo(doc: org.jsoup.nodes.Document, baseUrl: String): Pair<String?, Int?> {
+        val btn = doc.selectFirst("#discuss-button, a[href*='/forum/t-']")
+        val rawHref = btn?.attr("href").orEmpty().trim()
+        val discussionUrl = if (rawHref.isNotBlank() &&
+            !rawHref.startsWith("javascript:", ignoreCase = true) &&
+            rawHref.contains("/forum/t-", ignoreCase = true)
+        ) {
+            resolveAbsoluteUrl(rawHref, baseUrl)
+        } else {
+            null
+        }
+        val count = btn?.text()?.let { text ->
+            DISCUSS_COUNT_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }
+        return discussionUrl to count
     }
 
     private fun padScpNumber(num: String): String =
@@ -250,6 +305,7 @@ object ScpHtmlParser {
         val ratingText = doc.selectFirst(".page-rate-widget-box .number, .rate-points .number, .creditRate .number")
             ?.text()?.trim().orEmpty()
         val rating = RATING_NUMBER_REGEX.find(ratingText)?.value?.toIntOrNull()
+        val (discussionUrl, commentCount) = extractDiscussionInfo(doc, baseUrl)
 
         val tags = doc.select(".page-tags a")
             .map { it.text().trim() }
@@ -324,8 +380,15 @@ object ScpHtmlParser {
 
         contentEl.select("a.footnoteref").forEach { el ->
             val onclick = el.attr("onclick")
-            FOOTNOTE_TARGET_REGEX.find(onclick)?.let { match ->
-                el.attr("data-footnote-target", match.value)
+            val href = el.attr("href")
+            val id = el.id()
+            val targetId = FOOTNOTE_TARGET_REGEX.find(onclick)?.value
+                ?: FOOTNOTE_TARGET_REGEX.find(href)?.value
+                ?: id.takeIf { it.startsWith("footnoteref-", ignoreCase = true) }
+                    ?.replaceFirst("footnoteref-", "footnote-", ignoreCase = true)
+                ?: el.text().trim().takeIf { it.all(Char::isDigit) && it.isNotEmpty() }?.let { "footnote-$it" }
+            if (!targetId.isNullOrBlank()) {
+                el.attr("data-footnote-target", targetId)
             }
             el.attr("href", "javascript:;")
             el.removeAttr("onclick")
@@ -347,9 +410,12 @@ object ScpHtmlParser {
 
         val imageSet = linkedSetOf<String>()
         contentEl.select("img").forEach { img ->
-            val rawSrc = img.attr("src").ifBlank { img.attr("data-src") }
+            val rawSrc = img.attr("src")
+                .ifBlank { img.attr("data-src") }
+                .ifBlank { img.attr("data-original") }
+                .ifBlank { img.attr("data-lazy-src") }
             if (rawSrc.isBlank()) return@forEach
-            val absSrc = resolveAbsoluteUrl(rawSrc, baseUrl)
+            val absSrc = normalizeImageUrl(rawSrc, baseUrl)
             img.attr("src", absSrc)
             img.attr("data-orig-src", absSrc)
             img.attr("loading", "eager")
@@ -451,7 +517,9 @@ object ScpHtmlParser {
             excerpt = excerpt,
             cleanHtml = contentEl.html(),
             rawHtml = rawHtml,
-            fetchedAt = nowMs
+            fetchedAt = nowMs,
+            discussionUrl = discussionUrl,
+            commentCount = commentCount
         )
     }
 
@@ -665,5 +733,169 @@ object ScpHtmlParser {
                 tags = listOf(tag)
             )
         }
+    }
+
+    /**
+     * Parses a Wikidot forum thread HTML page or ForumViewThreadPostsModule AJAX HTML fragment
+     * into structured comments with reply nesting depth and pagination metadata.
+     */
+    fun parseForumThreadHtml(
+        rawHtml: String,
+        threadUrl: String,
+        requestedPage: Int = 1
+    ): ForumThreadPage {
+        val baseUrl = runCatching {
+            val u = URI(threadUrl)
+            "${u.scheme}://${u.host}"
+        }.getOrDefault("https://scp-wiki-cn.wikidot.com")
+        val doc = Jsoup.parse(rawHtml, baseUrl)
+
+        val threadTitle = doc.selectFirst(".forum-thread-box .description-block .head, #page-title, .meta-title")
+            ?.text()?.trim().orEmpty()
+
+        val pager = doc.selectFirst(".pager")
+        val pagerNoText = pager?.selectFirst(".pager-no")?.text().orEmpty()
+        val currentPage = pager?.selectFirst(".current")?.text()?.trim()?.toIntOrNull()
+            ?: Regex("(\\d+)").find(pagerNoText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: requestedPage.coerceAtLeast(1)
+
+        val totalFromLabel = Regex("(?:of|/|共)\\s*(\\d+)", RegexOption.IGNORE_CASE)
+            .find(pagerNoText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val maxPagerNum = pager?.select("a, .current")
+            ?.mapNotNull { it.text().trim().toIntOrNull() }
+            ?.maxOrNull()
+        val totalPages = maxOf(totalFromLabel ?: 1, maxPagerNum ?: 1, currentPage)
+
+        val totalCount = doc.selectFirst(".statistics, .forum-thread-box .statistics")
+            ?.text()
+            ?.let { Regex("(\\d+)").findAll(it).lastOrNull()?.groupValues?.getOrNull(1)?.toIntOrNull() }
+
+        val comments = mutableListOf<ForumComment>()
+        val seenIds = hashSetOf<String>()
+
+        fun extractPost(postEl: org.jsoup.nodes.Element, depth: Int) {
+            val id = postEl.id().ifBlank { "post-${comments.size}" }
+            if (!seenIds.add(id)) return
+
+            val head = postEl.selectFirst(".long > .head, > .head, .head")
+            val title = head?.selectFirst(".title")?.text()?.trim().orEmpty()
+            val printUser = head?.selectFirst(".info .printuser, .printuser")
+            val author = printUser?.select("a")?.lastOrNull()?.text()?.trim()
+                ?.ifBlank { printUser.text().trim() }
+                ?: head?.selectFirst(".info .author, .author")?.text()?.trim()
+                ?: "匿名特工"
+            val rawAvatar = printUser?.selectFirst("img")?.attr("src")?.takeIf { it.isNotBlank() }
+            val avatarUrl = rawAvatar?.let { normalizeImageUrl(it, baseUrl) }
+            val timestamp = head?.selectFirst(".info .odate, .odate, .date")?.text()?.trim().orEmpty()
+
+            val contentEl = postEl.selectFirst(".long > .content, > .content, .content")?.clone()
+            contentEl?.select("script, style")?.remove()
+            val bodyText = formatCommentBody(contentEl)
+
+            if (bodyText.isNotBlank() || title.isNotBlank()) {
+                comments.add(
+                    ForumComment(
+                        id = id,
+                        title = title,
+                        author = author,
+                        avatarUrl = avatarUrl,
+                        timestamp = timestamp,
+                        bodyText = bodyText.ifBlank { "(空回复)" },
+                        depth = depth.coerceAtMost(3)
+                    )
+                )
+            }
+        }
+
+        fun walkContainer(container: org.jsoup.nodes.Element, depth: Int) {
+            val directPost = container.children().firstOrNull { it.hasClass("post") }
+                ?: container.selectFirst("> .post")
+            if (directPost != null) {
+                extractPost(directPost, depth)
+            }
+            container.children()
+                .filter { it.hasClass("post-container") }
+                .forEach { childContainer ->
+                    walkContainer(childContainer, depth + 1)
+                }
+        }
+
+        val rootPostsHost = doc.selectFirst("#thread-container-posts") ?: doc.body()
+        val topContainers = rootPostsHost.children().filter { it.hasClass("post-container") }
+        if (topContainers.isNotEmpty()) {
+            topContainers.forEach { walkContainer(it, 0) }
+        } else {
+            val allContainers = doc.select(".post-container")
+            val roots = allContainers.filter { el -> el.parents().none { it.hasClass("post-container") } }
+            if (roots.isNotEmpty()) {
+                roots.forEach { walkContainer(it, 0) }
+            } else {
+                doc.select("div.post, div[id^='post-']").forEach { extractPost(it, 0) }
+            }
+        }
+
+        return ForumThreadPage(
+            threadUrl = threadUrl,
+            threadId = extractForumThreadId(threadUrl),
+            threadTitle = threadTitle,
+            currentPage = currentPage,
+            totalPages = totalPages,
+            totalCount = totalCount,
+            comments = comments
+        )
+    }
+
+    private fun formatCommentBody(contentEl: org.jsoup.nodes.Element?): String {
+        if (contentEl == null) return ""
+        val sb = StringBuilder()
+        fun appendBlock(el: org.jsoup.nodes.Element, quotePrefix: String = "") {
+            for (node in el.childNodes()) {
+                when (node) {
+                    is org.jsoup.nodes.TextNode -> {
+                        val txt = node.text().replace(Regex("[\\r\\n\\t]+"), " ")
+                        if (txt.isNotBlank()) {
+                            if (quotePrefix.isNotEmpty() && (sb.isEmpty() || sb.endsWith("\n"))) {
+                                sb.append(quotePrefix)
+                            }
+                            sb.append(txt)
+                        }
+                    }
+
+                    is org.jsoup.nodes.Element -> {
+                        val tag = node.tagName().lowercase()
+                        when {
+                            tag == "br" -> sb.append("\n")
+                            tag == "blockquote" -> {
+                                if (sb.isNotEmpty() && !sb.endsWith("\n")) sb.append("\n")
+                                appendBlock(node, "$quotePrefix> ")
+                                if (!sb.endsWith("\n")) sb.append("\n")
+                            }
+                            tag in setOf("p", "div", "li", "pre", "h1", "h2", "h3", "h4") -> {
+                                if (node.hasClass("collapsible-block-folded")) {
+                                    // Skip folded button label when unfolded content is also present
+                                    continue
+                                }
+                                if (sb.isNotEmpty() && !sb.endsWith("\n")) sb.append("\n")
+                                if (tag == "li") sb.append("${quotePrefix}• ")
+                                appendBlock(node, quotePrefix)
+                                if (!sb.endsWith("\n")) sb.append("\n")
+                            }
+                            tag == "img" -> {
+                                val alt = node.attr("alt").trim().ifBlank { "图片" }
+                                sb.append("[$alt]")
+                            }
+                            else -> appendBlock(node, quotePrefix)
+                        }
+                    }
+                }
+            }
+        }
+        appendBlock(contentEl)
+        return sb.toString()
+            .lines()
+            .map { it.trimEnd() }
+            .joinToString("\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
     }
 }

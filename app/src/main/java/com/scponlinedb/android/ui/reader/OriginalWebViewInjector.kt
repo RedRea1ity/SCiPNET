@@ -3,8 +3,10 @@ package com.scponlinedb.android.ui.reader
 /**
  * Generates safe, idempotent JavaScript injected into the Original Wikidot WebView.
  * Preserves complex SCP CSS themes (Black Highlighter, Basalt, ACS, custom themes)
- * while fixing mobile grid/viewport overflow, providing luminance-aware dark adaptation,
- * optional chrome simplification, collapsible toggling, scroll sync, and metadata extraction.
+ * while fixing mobile grid/viewport overflow, providing GPU-safe luminance-aware dark adaptation
+ * (without root CSS filter:invert that drops images on tall WebView pages), robust multi-step
+ * image recovery with native OkHttp proxy fallback, optional chrome simplification,
+ * collapsible toggling with count feedback, scroll sync, and metadata/discussion extraction.
  */
 object OriginalWebViewInjector {
 
@@ -29,13 +31,47 @@ object OriginalWebViewInjector {
                 }
                 vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0';
 
+                var PROXY_BASE = 'https://appassets.androidplatform.net/img-proxy?url=';
+                var styleId = 'scp-online-db-enhancements';
+
                 function parseRgb(str) {
                   if (!str) return null;
                   var m = str.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/i);
                   if (!m) return null;
                   var a = m[4] !== undefined ? parseFloat(m[4]) : 1;
                   if (a < 0.15) return null;
-                  return [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)];
+                  return { r: parseInt(m[1], 10), g: parseInt(m[2], 10), b: parseInt(m[3], 10), a: a };
+                }
+
+                function rgbLum(c) {
+                  return (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) / 255;
+                }
+
+                function restoreDarkDomOverrides() {
+                  var adapted = document.querySelectorAll('[data-scp-dark-adapted="1"]');
+                  for (var i = 0; i < adapted.length; i++) {
+                    var el = adapted[i];
+                    if (el.hasAttribute('data-scp-orig-bg')) {
+                      var obg = el.getAttribute('data-scp-orig-bg');
+                      if (obg) el.style.backgroundColor = obg; else el.style.removeProperty('background-color');
+                      el.removeAttribute('data-scp-orig-bg');
+                    }
+                    if (el.hasAttribute('data-scp-orig-color')) {
+                      var ocol = el.getAttribute('data-scp-orig-color');
+                      if (ocol) el.style.color = ocol; else el.style.removeProperty('color');
+                      el.removeAttribute('data-scp-orig-color');
+                    }
+                    if (el.hasAttribute('data-scp-orig-border')) {
+                      var obd = el.getAttribute('data-scp-orig-border');
+                      if (obd) el.style.borderColor = obd; else el.style.removeProperty('border-color');
+                      el.removeAttribute('data-scp-orig-border');
+                    }
+                    el.removeAttribute('data-scp-dark-adapted');
+                  }
+                  var paperImgs = document.querySelectorAll('img.scp-dark-paper-img');
+                  for (var j = 0; j < paperImgs.length; j++) {
+                    paperImgs[j].classList.remove('scp-dark-paper-img');
+                  }
                 }
 
                 function detectDarkThemePage() {
@@ -51,14 +87,12 @@ object OriginalWebViewInjector {
                     if (!el) continue;
                     var rgb = parseRgb(window.getComputedStyle(el).backgroundColor);
                     if (rgb) {
-                      var lum = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
-                      return lum < 0.36;
+                      return rgbLum(rgb) < 0.36;
                     }
                   }
                   return false;
                 }
 
-                var styleId = 'scp-online-db-enhancements';
                 var styleEl = document.getElementById(styleId);
                 if (!styleEl) {
                   styleEl = document.createElement('style');
@@ -66,15 +100,20 @@ object OriginalWebViewInjector {
                   (document.head || document.documentElement).appendChild(styleEl);
                 }
 
+                // Clear our overrides before probing so detectDarkThemePage sees the true author palette
                 styleEl.textContent = '';
+                restoreDarkDomOverrides();
                 var oldFb = document.getElementById('scp-fallback-typography');
                 if (oldFb) oldFb.remove();
+
                 var pageAlreadyDark = detectDarkThemePage();
-                var applyDarkInvert = ${isDarkTheme} && ${smartDarkAdapt} && !pageAlreadyDark;
+                var applyDarkAdapt = ${isDarkTheme} && ${smartDarkAdapt} && !pageAlreadyDark;
+                window.__scpApplyDarkAdapt = applyDarkAdapt;
 
                 var rules = [];
 
-                // Force strict full-width containment so BHL/Basalt/custom CSS never overflows or leaves a right blank strip
+                // Force strict full-width containment so BHL/Basalt/custom CSS never overflows or leaves a right blank strip.
+                // Exclude img/svg/canvas/video/picture from min-width:0 so flex/grid image containers never collapse images to 0px.
                 rules.push(
                   'html, body {' +
                   '  width: 100% !important;' +
@@ -119,7 +158,7 @@ object OriginalWebViewInjector {
                   '  overflow-wrap: break-word !important;' +
                   '  word-wrap: break-word !important;' +
                   '}' +
-                  '#page-content *:not(table):not(thead):not(tbody):not(tr):not(td):not(th):not(pre):not(code) {' +
+                  '#page-content *:not(table):not(thead):not(tbody):not(tr):not(td):not(th):not(pre):not(code):not(img):not(svg):not(canvas):not(video):not(picture) {' +
                   '  max-width: 100% !important;' +
                   '  min-width: 0 !important;' +
                   '  box-sizing: border-box !important;' +
@@ -127,7 +166,6 @@ object OriginalWebViewInjector {
                   '.anom-bar-container, .anom-bar, .anom-bar > *, .bottom-box, .top-box, .text-part, ' +
                   '.scp-image-block, .blockquote, blockquote, .code, .yui-navset {' +
                   '  max-width: 100% !important;' +
-                  '  min-width: 0 !important;' +
                   '  margin-left: 0 !important;' +
                   '  margin-right: 0 !important;' +
                   '  left: auto !important;' +
@@ -194,75 +232,268 @@ object OriginalWebViewInjector {
                   );
                 }
 
-                if (!pageAlreadyDark && ${simplifyChrome}) {
+                if (!pageAlreadyDark && ${simplifyChrome} && !applyDarkAdapt) {
                   rules.push(
                     'body, #container-wrap, #container-wrap-wrap { background-image: none !important; background-color: #ffffff !important; }'
                   );
                 }
 
-                if (applyDarkInvert) {
+                // GPU-safe dynamic dark adaptation (NEVER puts filter:invert on <html> or <img>,
+                // avoiding Android WebView GPU texture-limit image blanking & double-inversion bugs)
+                if (applyDarkAdapt) {
                   rules.push(
-                    'html {' +
-                    '  filter: invert(0.90) hue-rotate(180deg) !important;' +
-                    '  background-color: #0e1013 !important;' +
+                    'html, body, #container-wrap-wrap, #container-wrap, #content-wrap, #main-content, #page-content {' +
+                    '  background-color: #111318 !important;' +
+                    '  background-image: none !important;' +
+                    '  color: #DFE3EA !important;' +
                     '}' +
-                    'img, video, canvas, iframe:not(.html-block-iframe), svg:not(svg svg) {' +
-                    '  filter: invert(1) hue-rotate(180deg) !important;' +
+                    '#page-title, h1, h2, h3, h4, h5, h6 {' +
+                    '  color: #F0F3F8 !important;' +
+                    '  border-color: #2E3544 !important;' +
+                    '}' +
+                    '#page-content a, #page-options-container a, .page-tags a, #breadcrumbs a, #action-area a {' +
+                    '  color: #EE636E !important;' +
+                    '}' +
+                    'blockquote, .blockquote, .yui-content, .collapsible-block, .scp-image-block, .scp-image-caption, ' +
+                    '.code, pre, .footnotes-footer, .footer-wikiwalk-nav, #toc, .hovertip, .owindow, .content-panel, ' +
+                    '.page-rate-widget-box, .forum-thread-box .description-block, .post .head, .post .content {' +
+                    '  background-color: #181C24 !important;' +
+                    '  border-color: #2E3544 !important;' +
+                    '  color: #DFE3EA !important;' +
+                    '}' +
+                    '.yui-nav li a { background-color: #1C212B !important; color: #AEB6C4 !important; border-color: #2E3544 !important; }' +
+                    '.yui-nav li.selected a { background-color: #9E1420 !important; color: #FFFFFF !important; border-color: #D6323F !important; }' +
+                    'table, td { background-color: #151921 !important; border-color: #2E3544 !important; color: #DFE3EA !important; }' +
+                    'th { background-color: #202634 !important; border-color: #364052 !important; color: #F0F3F8 !important; }' +
+                    'hr { border-color: #2E3544 !important; background-color: #2E3544 !important; }' +
+                    'input, textarea, select { background-color: #141820 !important; color: #E6E9EE !important; border-color: #394352 !important; }' +
+                    '#page-content img, .scp-image-block img {' +
+                    '  mix-blend-mode: normal !important;' +
+                    '  opacity: 1 !important;' +
+                    '}' +
+                    'img.scp-dark-paper-img {' +
+                    '  background-color: rgba(244, 243, 238, 0.92) !important;' +
+                    '  border-radius: 3px;' +
                     '}'
                   );
                 }
 
                 styleEl.textContent = rules.join('\n');
 
-                // Ensure embedded/lazy/hotlink/HTTP wdfiles images load cleanly inside Android WebView
-                (function fixImages() {
-                  var imgs = document.querySelectorAll('img');
-                  for (var i = 0; i < imgs.length; i++) {
-                    var im = imgs[i];
-                    var src = im.getAttribute('src') || (im.dataset && im.dataset.src) || '';
-                    if (src.indexOf('http://') === 0 && src.toLowerCase().indexOf('wdfiles.com/') >= 0) {
-                      src = 'https://' + src.substring(7);
-                      im.setAttribute('src', src);
-                    } else if (src && !im.getAttribute('src')) {
-                      im.src = src;
+                function darkenLightRgb(c) {
+                  // Preserve subtle tint while shifting light surfaces cleanly into dark archival range
+                  var lum = rgbLum(c);
+                  var targetLum = 0.11 + (1 - Math.min(1, lum)) * 0.16;
+                  var avg = (c.r + c.g + c.b) / 3;
+                  var sat = 0.45;
+                  var r = Math.round(Math.max(18, Math.min(58, (targetLum * 255) + (c.r - avg) * sat)));
+                  var g = Math.round(Math.max(20, Math.min(62, (targetLum * 255) + (c.g - avg) * sat)));
+                  var b = Math.round(Math.max(24, Math.min(68, (targetLum * 255) + (c.b - avg) * sat)));
+                  return 'rgb(' + r + ',' + g + ',' + b + ')';
+                }
+
+                function liftDarkTextRgb(c) {
+                  var maxCh = Math.max(c.r, c.g, c.b);
+                  var minCh = Math.min(c.r, c.g, c.b);
+                  if (maxCh - minCh < 26) return '#DFE3EA';
+                  var boost = 0.56;
+                  var r = Math.round(c.r + (255 - c.r) * boost);
+                  var g = Math.round(c.g + (255 - c.g) * boost);
+                  var b = Math.round(c.b + (255 - c.b) * boost);
+                  return 'rgb(' + r + ',' + g + ',' + b + ')';
+                }
+
+                function applyDarkPaperBackingIfNeeded(im) {
+                  if (!window.__scpApplyDarkAdapt) return;
+                  if (im.closest('.printuser, .page-rate-widget-box, #header')) return;
+                  var src = (im.getAttribute('data-scp-orig-src') || im.getAttribute('src') || '').toLowerCase();
+                  var isLikelyTransparent = /\.(png|svg|gif)(\?|#|$)/i.test(src) || !!im.closest('.scp-image-block');
+                  if (isLikelyTransparent && (im.naturalWidth === 0 || (im.naturalWidth > 28 && im.naturalHeight > 28))) {
+                    im.classList.add('scp-dark-paper-img');
+                  }
+                }
+
+                function applyDarkDomAdaptation() {
+                  if (!window.__scpApplyDarkAdapt) return;
+                  var els = document.querySelectorAll(
+                    '#main-content [style], #main-content div, #main-content blockquote, #main-content section, ' +
+                    '#main-content span, #main-content p, #main-content td, #main-content th, ' +
+                    '#action-area [style], .hovertip, .owindow'
+                  );
+                  for (var i = 0; i < els.length; i++) {
+                    var el = els[i];
+                    if (el.tagName === 'IMG' || el.tagName === 'SVG' || el.tagName === 'VIDEO' || el.tagName === 'CANVAS') continue;
+                    var cs = window.getComputedStyle(el);
+                    if (cs.display === 'none') continue;
+                    var touched = false;
+                    var bg = parseRgb(cs.backgroundColor);
+                    if (bg && rgbLum(bg) > 0.55) {
+                      if (!el.hasAttribute('data-scp-orig-bg')) {
+                        el.setAttribute('data-scp-orig-bg', el.style.backgroundColor || '');
+                      }
+                      el.style.setProperty('background-color', darkenLightRgb(bg), 'important');
+                      touched = true;
                     }
-                    try { im.loading = 'eager'; } catch (_) {}
-                    try { im.referrerPolicy = 'no-referrer'; } catch (_) {}
-                    if (!im.__scpErrBound) {
-                      im.__scpErrBound = true;
-                      im.addEventListener('error', function() {
-                        var cur = this.getAttribute('src') || '';
-                        var count = parseInt(this.getAttribute('data-scp-retry') || '0', 10);
-                        if (count === 0) {
-                          this.setAttribute('data-scp-retry', '1');
-                          if (cur.indexOf('http://') === 0) {
-                            this.src = 'https://' + cur.substring(7);
-                            return;
-                          }
-                          if (cur.indexOf('https://') === 0 && cur.toLowerCase().indexOf('wdfiles.com/') >= 0) {
-                            this.referrerPolicy = 'no-referrer';
-                            var sep = cur.indexOf('?') >= 0 ? '&' : '?';
-                            this.src = cur + sep + '_scp_r=1';
-                            return;
-                          }
-                        } else if (count === 1 && cur.indexOf('https://') === 0 && cur.toLowerCase().indexOf('wdfiles.com/') >= 0) {
-                          this.setAttribute('data-scp-retry', '2');
-                          this.src = 'http://' + cur.substring(8);
-                          return;
-                        }
-                        if (!this.getAttribute('data-scp-fallback-applied')) {
-                          this.setAttribute('data-scp-fallback-applied', '1');
-                          this.style.setProperty('display', 'none', 'important');
-                          var alt = (this.getAttribute('alt') || '图片资源').trim();
-                          var badge = document.createElement('div');
-                          badge.style.cssText = 'padding:8px 10px;margin:4px 0;border:1px dashed #6E7685;border-radius:3px;font-size:12px;color:#8D94A2;background:rgba(128,128,128,0.08);text-align:center;';
-                          badge.textContent = '[ 图片资源暂不可达: ' + alt + ' ]';
-                          if (this.parentNode) this.parentNode.insertBefore(badge, this.nextSibling);
-                        }
-                      });
+                    var fg = parseRgb(cs.color);
+                    if (fg && rgbLum(fg) < 0.42) {
+                      if (!el.hasAttribute('data-scp-orig-color')) {
+                        el.setAttribute('data-scp-orig-color', el.style.color || '');
+                      }
+                      el.style.setProperty('color', liftDarkTextRgb(fg), 'important');
+                      touched = true;
+                    }
+                    if (touched) {
+                      el.setAttribute('data-scp-dark-adapted', '1');
                     }
                   }
-                })();
+                }
+
+                applyDarkDomAdaptation();
+
+                // Normalize legacy SCP image hosts, hydrate lazy images, catch ALREADY-FAILED images,
+                // and run a clean multi-step fallback queue ending in our local OkHttp image proxy.
+                function normalizeLegacyImgUrl(url) {
+                  if (!url) return '';
+                  var u = url.trim();
+                  if (u.indexOf('//') === 0) u = 'https:' + u;
+                  u = u.replace(/^https?:\/\/(?:www\.)?(?:scp-wiki\.net|scpwiki\.com)\/local--files\//i, 'https://scp-wiki.wdfiles.com/local--files/');
+                  u = u.replace(/^https?:\/\/(?:www\.)?scp-wiki-cn\.org\/local--files\//i, 'https://scp-wiki-cn.wdfiles.com/local--files/');
+                  return u;
+                }
+
+                function buildImageFallbackQueue(origUrl) {
+                  if (!origUrl || origUrl.indexOf('data:') === 0 || origUrl.indexOf('https://appassets.androidplatform.net/') === 0) {
+                    return [];
+                  }
+                  var list = [];
+                  function add(u, ref) {
+                    if (!u) return;
+                    for (var i = 0; i < list.length; i++) {
+                      if (list[i].url === u && list[i].ref === ref) return;
+                    }
+                    list.push({ url: u, ref: ref });
+                  }
+                  var norm = normalizeLegacyImgUrl(origUrl);
+                  if (norm !== origUrl) add(norm, 'no-referrer');
+                  if (norm.indexOf('http://') === 0) {
+                    add('https://' + norm.substring(7), 'no-referrer');
+                  } else if (norm.indexOf('https://') === 0) {
+                    add('http://' + norm.substring(8), 'no-referrer');
+                  }
+                  var wd = norm.match(/^https?:\/\/([a-z0-9-]+)\.wdfiles\.com(\/local--files\/.*)$/i);
+                  if (wd) {
+                    add('https://' + wd[1] + '.wikidot.com' + wd[2], 'no-referrer');
+                    add('http://' + wd[1] + '.wdfiles.com' + wd[2], 'no-referrer');
+                  }
+                  var wk = norm.match(/^https?:\/\/([a-z0-9-]+)\.wikidot\.com(\/local--files\/.*)$/i);
+                  if (wk) {
+                    add('https://' + wk[1] + '.wdfiles.com' + wk[2], 'no-referrer');
+                    add('http://' + wk[1] + '.wdfiles.com' + wk[2], 'no-referrer');
+                  }
+                  add(norm, 'origin-when-cross-origin');
+                  add(PROXY_BASE + encodeURIComponent(norm), 'no-referrer');
+                  return list;
+                }
+
+                function showImgRetryBadge(im) {
+                  if (im.__scpFallbackEl) {
+                    im.__scpFallbackEl.style.display = 'block';
+                    return;
+                  }
+                  var alt = (im.getAttribute('alt') || '图片资源').trim();
+                  var badge = document.createElement('div');
+                  badge.style.cssText = 'padding:8px 10px;margin:6px 0;border:1px dashed #6E7685;border-radius:4px;font-size:12px;color:#9AA3B2;background:rgba(128,128,128,0.10);text-align:center;cursor:pointer;';
+                  badge.textContent = '[ ' + alt + ' 加载失败 · 点击重试 ]';
+                  badge.addEventListener('click', function() {
+                    badge.style.display = 'none';
+                    im.style.removeProperty('display');
+                    var orig = im.getAttribute('data-scp-orig-src') || im.getAttribute('src') || '';
+                    im.src = PROXY_BASE + encodeURIComponent(normalizeLegacyImgUrl(orig)) + '&t=' + Date.now();
+                  });
+                  im.__scpFallbackEl = badge;
+                  im.style.setProperty('display', 'none', 'important');
+                  if (im.parentNode) im.parentNode.insertBefore(badge, im.nextSibling);
+                }
+
+                function advanceImgFallback(im) {
+                  var orig = im.getAttribute('data-scp-orig-src') || im.getAttribute('src') || '';
+                  if (!im.__scpQueue) {
+                    im.__scpQueue = buildImageFallbackQueue(orig);
+                    im.__scpStep = 0;
+                  }
+                  if (im.__scpStep < im.__scpQueue.length) {
+                    var next = im.__scpQueue[im.__scpStep++];
+                    try { im.referrerPolicy = next.ref; } catch (_) {}
+                    im.src = next.url;
+                    return;
+                  }
+                  showImgRetryBadge(im);
+                }
+
+                function repairImages(root) {
+                  var scope = root || document;
+                  var imgs = scope.querySelectorAll('img');
+                  for (var i = 0; i < imgs.length; i++) {
+                    var im = imgs[i];
+                    var rawAttr = im.getAttribute('src') ||
+                      im.getAttribute('data-src') ||
+                      im.getAttribute('data-original') ||
+                      im.getAttribute('data-lazy-src') || '';
+                    if (!rawAttr) continue;
+
+                    if (!im.getAttribute('data-scp-orig-src')) {
+                      var resolved = '';
+                      try { resolved = new URL(rawAttr, window.location.href).href; } catch (_) { resolved = rawAttr; }
+                      im.setAttribute('data-scp-orig-src', normalizeLegacyImgUrl(resolved));
+                    }
+
+                    var normNow = normalizeLegacyImgUrl(rawAttr);
+                    if (!im.getAttribute('src') || normNow !== rawAttr) {
+                      im.setAttribute('src', normNow);
+                    }
+                    try { im.loading = 'eager'; } catch (_) {}
+
+                    if (!im.__scpErrBound) {
+                      im.__scpErrBound = true;
+                      (function(targetImg) {
+                        targetImg.addEventListener('load', function() {
+                          if (targetImg.__scpFallbackEl) targetImg.__scpFallbackEl.style.display = 'none';
+                          targetImg.style.removeProperty('display');
+                          applyDarkPaperBackingIfNeeded(targetImg);
+                        });
+                        targetImg.addEventListener('error', function() {
+                          advanceImgFallback(targetImg);
+                        });
+                      })(im);
+                    }
+
+                    if (im.complete) {
+                      if (im.naturalWidth === 0) {
+                        advanceImgFallback(im);
+                      } else {
+                        applyDarkPaperBackingIfNeeded(im);
+                      }
+                    }
+                  }
+                }
+
+                repairImages(document);
+
+                if (!window.__scpMutationBound) {
+                  window.__scpMutationBound = true;
+                  var mutTimer = null;
+                  var mainHost = document.getElementById('main-content') || document.body;
+                  if (mainHost && typeof MutationObserver !== 'undefined') {
+                    var mo = new MutationObserver(function() {
+                      if (mutTimer) clearTimeout(mutTimer);
+                      mutTimer = setTimeout(function() {
+                        repairImages(mainHost);
+                        applyDarkDomAdaptation();
+                      }, 180);
+                    });
+                    mo.observe(mainHost, { childList: true, subtree: true });
+                  }
+                }
 
                 // Provide clean readable baseline only when site CSS failed to load completely
                 (function repairBrokenChromeAndCss() {
@@ -296,10 +527,7 @@ object OriginalWebViewInjector {
                   }
                 })();
 
-                // Batched zero-thrashing mobile layout repair:
-                // 1) Un-float cramped side-by-side desktop boxes (e.g. canon hub width:48% height:30em float:left/right)
-                // 2) Release rigid fixed heights on overflowing text/link containers to prevent vertical link overlap
-                // 3) Clamp horizontal overflows and make wide data tables scrollable without breaking display:contents
+                // Batched zero-thrashing mobile layout repair
                 (function repairMobileLayout() {
                   var vw = window.innerWidth || document.documentElement.clientWidth || 0;
                   if (vw <= 0) return;
@@ -355,7 +583,6 @@ object OriginalWebViewInjector {
                     }
                   }
 
-                  // Single write pass (avoids layout thrashing)
                   for (var a = 0; a < floatedBoxes.length; a++) {
                     var fbEl = floatedBoxes[a];
                     fbEl.style.setProperty('float', 'none', 'important');
@@ -390,7 +617,7 @@ object OriginalWebViewInjector {
                   }
                 })();
 
-                // Auto-fallback for slow/collapsed [[html]] iframe tabs (e.g. SCP-001 random-order iframe blocked on mobile data)
+                // Auto-fallback for slow/collapsed [[html]] iframe tabs
                 (function ensureSlowIframeTabFallback() {
                   var navsets = document.querySelectorAll('.yui-navset');
                   for (var n = 0; n < navsets.length; n++) {
@@ -452,7 +679,18 @@ object OriginalWebViewInjector {
                     var rm = rateEl.textContent.match(/[+-]?\d+/);
                     if (rm) rating = rm[0];
                   }
-                  window.ScpNativeBridge.onPageMeta(title || '', rating, pageAlreadyDark);
+                  var discussBtn = document.querySelector('#discuss-button, a[href*="/forum/t-"]');
+                  var discussUrl = '';
+                  var discussCount = '';
+                  if (discussBtn) {
+                    var dh = discussBtn.getAttribute('href') || '';
+                    if (dh && dh.indexOf('/forum/t-') >= 0) {
+                      try { discussUrl = new URL(dh, window.location.href).href; } catch (_) { discussUrl = dh; }
+                    }
+                    var dm = (discussBtn.textContent || '').match(/\((\d+)\)/);
+                    if (dm) discussCount = dm[1];
+                  }
+                  window.ScpNativeBridge.onPageMeta(title || '', rating, pageAlreadyDark, discussUrl, discussCount);
                 }
 
                 if (!window.__scpScrollBound) {
@@ -475,8 +713,13 @@ object OriginalWebViewInjector {
         """.trimIndent()
     }
 
+    /**
+     * Toggles all Wikidot collapsible blocks and HTML5 <details> elements inside the article
+     * and returns the count of affected blocks so the UI can show clear feedback.
+     */
     fun buildToggleCollapsiblesScript(expand: Boolean): String = """
         (function() {
+          var count = 0;
           var blocks = document.querySelectorAll('.collapsible-block');
           for (var i = 0; i < blocks.length; i++) {
             var folded = blocks[i].querySelector(':scope > .collapsible-block-folded');
@@ -484,8 +727,15 @@ object OriginalWebViewInjector {
             if (folded && unfolded) {
               folded.style.display = ${if (expand) "'none'" else "'block'"};
               unfolded.style.display = ${if (expand) "'block'" else "'none'"};
+              count++;
             }
           }
+          var details = document.querySelectorAll('#page-content details, .reader-body details');
+          for (var j = 0; j < details.length; j++) {
+            details[j].open = ${if (expand) "true" else "false"};
+            count++;
+          }
+          return count;
         })();
     """.trimIndent()
 

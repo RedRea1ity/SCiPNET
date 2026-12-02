@@ -1,5 +1,6 @@
 package com.scponlinedb.android.data.network
 
+import com.scponlinedb.android.data.importer.FavoriteImporter
 import com.scponlinedb.android.data.model.CatalogEntry
 import com.scponlinedb.android.data.model.OriginBranch
 import com.scponlinedb.android.data.model.SiteRegistry
@@ -273,5 +274,113 @@ class ScpHtmlParserTest {
         assertTrue(article.hasComplexCss)
         assertEquals("toc0", article.toc.first().id)
         assertTrue(article.cleanHtml.contains("""<li class="selected"><a href="javascript:;"><em>按时间</em></a></li>"""))
+    }
+
+    @Test
+    fun `parseArticleHtml extracts discussion link, legacy image rewrite, and footnote fallback`() {
+        val html = """
+            <html><body>
+              <div id="page-title">SCP-173</div>
+              <div id="page-content">
+                <p>正文<sup class="footnoteref"><a id="footnoteref-1" class="footnoteref" href="#footnote-1">1</a></sup></p>
+                <img src="http://www.scp-wiki.net/local--files/scp-173/SCP-173.jpg" />
+                <img data-src="http://scp-wiki-cn.org/local--files/scp-cn-1000/a.png" />
+                <div class="footnotes-footer">
+                  <div class="footnote-footer" id="footnote-1"><a href="javascript:;">1</a>. 测试脚注内容</div>
+                </div>
+              </div>
+              <div id="page-options-bottom">
+                <a id="discuss-button" href="/forum/t-14023828/scp-173">讨论 (521)</a>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val article = ScpHtmlParser.parseArticleHtml(
+            rawHtml = html,
+            site = "zh-cn",
+            slug = "scp-173",
+            url = "https://scp-wiki-cn.wikidot.com/scp-173"
+        )
+        assertEquals("https://scp-wiki-cn.wikidot.com/forum/t-14023828/scp-173", article.discussionUrl)
+        assertEquals(521, article.commentCount)
+        assertTrue(article.images.contains("https://scp-wiki.wdfiles.com/local--files/scp-173/SCP-173.jpg"))
+        assertTrue(article.images.contains("https://scp-wiki-cn.wdfiles.com/local--files/scp-cn-1000/a.png"))
+        assertTrue(article.cleanHtml.contains("""data-footnote-target="footnote-1""""))
+    }
+
+    @Test
+    fun `parseForumThreadHtml extracts nested replies and pager metadata`() {
+        val html = """
+            <html><body>
+              <div id="thread-container-posts">
+                <div class="pager"><span class="pager-no">page 1 of 4</span><span class="current">1</span><a href="#">2</a></div>
+                <div class="post-container">
+                  <div class="post" id="post-100">
+                    <div class="long">
+                      <div class="head">
+                        <div class="title">Re: SCP-173</div>
+                        <div class="info"><span class="printuser"><a href="#">AgentA</a></span> <span class="odate">2026-12-01</span></div>
+                      </div>
+                      <div class="content"><p>经典条目！</p></div>
+                    </div>
+                  </div>
+                  <div class="post-container">
+                    <div class="post" id="post-101">
+                      <div class="long">
+                        <div class="head">
+                          <div class="title">Re: SCP-173</div>
+                          <div class="info"><span class="printuser"><a href="#">AgentB</a></span> <span class="odate">2026-12-02</span></div>
+                        </div>
+                        <div class="content"><blockquote><p>引用</p></blockquote><p>赞同</p></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val parsed = ScpHtmlParser.parseForumThreadHtml(
+            rawHtml = html,
+            threadUrl = "https://scp-wiki-cn.wikidot.com/forum/t-14023828/scp-173",
+            requestedPage = 1
+        )
+        assertEquals("14023828", parsed.threadId)
+        assertEquals(1, parsed.currentPage)
+        assertEquals(4, parsed.totalPages)
+        assertEquals(2, parsed.comments.size)
+        assertEquals("AgentA", parsed.comments[0].author)
+        assertEquals(0, parsed.comments[0].depth)
+        assertEquals("AgentB", parsed.comments[1].author)
+        assertEquals(1, parsed.comments[1].depth)
+        assertTrue(parsed.comments[1].bodyText.contains("> 引用"))
+    }
+
+    @Test
+    fun `FavoriteImporter parses YeLuo style JSON and plain text lists`() {
+        val jsonBackup = """
+            {
+              "likeBoxes": [{"id": 2, "name": "神作收藏"}],
+              "likes": [
+                {"link": "/scp-173", "title": "SCP-173 - 雕像", "boxId": 2},
+                {"link": "https://scp-wiki-cn.wikidot.com/scp-cn-1000", "title": "SCP-CN-1000", "like": 1},
+                {"link": "/scp-999", "title": "未收藏", "like": 0}
+              ]
+            }
+        """.trimIndent()
+        val fromJson = FavoriteImporter.parsePlainText(jsonBackup)
+        assertEquals(2, fromJson.size)
+        assertEquals("scp-173", fromJson[0].slug)
+        assertEquals("神作收藏", fromJson[0].groupName)
+        assertEquals("scp-cn-1000", fromJson[1].slug)
+
+        val fromText = FavoriteImporter.parsePlainText(
+            """
+            SCP-096 羞涩的人
+            https://scp-wiki.wikidot.com/scp-3001
+            /scp-cn-2000 混沌理论
+            """.trimIndent()
+        )
+        assertEquals(3, fromText.size)
+        assertEquals("en", fromText[1].site)
+        assertEquals("scp-3001", fromText[1].slug)
     }
 }

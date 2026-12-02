@@ -22,6 +22,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -31,14 +32,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Comment
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CloudDone
@@ -52,6 +58,8 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -60,6 +68,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -69,6 +78,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -93,9 +103,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewFeature
 import androidx.webkit.WebSettingsCompat
+import coil.compose.AsyncImage
 import com.scponlinedb.android.BuildConfig
 import com.scponlinedb.android.data.model.ActiveRenderMode
 import com.scponlinedb.android.data.model.AppSettings
+import com.scponlinedb.android.data.model.ForumComment
 import com.scponlinedb.android.data.model.SiteRegistry
 import com.scponlinedb.android.data.network.ScpApiClient
 import com.scponlinedb.android.data.network.ScpHtmlParser
@@ -149,6 +161,7 @@ private fun iterationBadgeLabel(slug: String): String? {
 fun ReaderScreen(
     viewModel: ReaderViewModel,
     assetLoader: WebViewAssetLoader,
+    apiClient: ScpApiClient,
     onNavigateBack: () -> Unit,
     onNavigateToArticle: (site: String, slug: String) -> Unit,
     onOpenTerminalSettings: () -> Unit,
@@ -293,6 +306,12 @@ fun ReaderScreen(
                             tint = if (state.isCached) palette.statusGreen else palette.inkSecondary,
                             onClick = { viewModel.toggleOfflineCache() }
                         )
+                        CompactBarAction(
+                            icon = Icons.AutoMirrored.Filled.Comment,
+                            label = state.commentCount?.let { "评论($it)" } ?: "评论",
+                            tint = if (state.commentsVisible) palette.crimson else palette.inkSecondary,
+                            onClick = { viewModel.openComments() }
+                        )
                         val parallelSite = SiteRegistry.parallelTargetSite(state.site, state.slug)
                         CompactBarAction(
                             icon = Icons.Default.SwapHoriz,
@@ -302,14 +321,24 @@ fun ReaderScreen(
                         )
                         CompactBarAction(
                             icon = if (state.collapsiblesExpanded) Icons.Default.UnfoldLess else Icons.Default.UnfoldMore,
-                            label = if (state.collapsiblesExpanded) "收起" else "展开",
+                            label = if (state.collapsiblesExpanded) "收起折叠" else "展开折叠",
                             tint = palette.inkSecondary,
                             onClick = {
-                                val expand = viewModel.toggleCollapsiblesExpanded()
+                                val nextExpand = !state.collapsiblesExpanded
                                 webViewRef?.evaluateJavascript(
-                                    OriginalWebViewInjector.buildToggleCollapsiblesScript(expand),
-                                    null
-                                )
+                                    OriginalWebViewInjector.buildToggleCollapsiblesScript(nextExpand)
+                                ) { raw ->
+                                    val count = raw?.trim()?.trim('"')?.toIntOrNull() ?: 0
+                                    if (count <= 0) {
+                                        viewModel.setCollapsiblesExpanded(false)
+                                        viewModel.showTransientMessage("当前文档没有可展开的折叠块")
+                                    } else {
+                                        viewModel.setCollapsiblesExpanded(nextExpand)
+                                        viewModel.showTransientMessage(
+                                            if (nextExpand) "已展开 $count 处折叠块" else "已收起 $count 处折叠块"
+                                        )
+                                    }
+                                }
                             }
                         )
                     }
@@ -454,6 +483,7 @@ fun ReaderScreen(
                             isDark = isDark,
                             savedScrollRatio = state.savedScrollRatio,
                             assetLoader = assetLoader,
+                            apiClient = apiClient,
                             onWebViewReady = { webViewRef = it },
                             onProgressChanged = { webProgress = it },
                             onWebErrorChange = { webError = it },
@@ -471,9 +501,12 @@ fun ReaderScreen(
                             onSwitchToOriginal = {
                                 viewModel.switchMode(ActiveRenderMode.ORIGINAL)
                             },
+                            onOpenComments = {
+                                viewModel.openComments()
+                            },
                             onTagClick = { tag -> onOpenTagSearch(state.site, tag) },
-                            onLivePageMeta = { title, rating, alreadyDark ->
-                                viewModel.onLivePageMeta(title, rating, alreadyDark)
+                            onLivePageMeta = { title, rating, alreadyDark, discussUrl, discussCount ->
+                                viewModel.onLivePageMeta(title, rating, alreadyDark, discussUrl, discussCount)
                             },
                             onScrollProgress = { ratio -> viewModel.onScrollProgress(ratio) },
                             onOpenExternalUrl = { extUrl ->
@@ -589,6 +622,38 @@ fun ReaderScreen(
             }
         }
     }
+
+    if (state.commentsVisible) {
+        val commentsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { viewModel.closeComments() },
+            sheetState = commentsSheetState,
+            containerColor = palette.bgSurface,
+            shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
+        ) {
+            CommentsSheetContent(
+                state = state,
+                onRefresh = { viewModel.loadCommentsPage(state.commentsPage?.currentPage ?: 1) },
+                onSelectPage = { pageNo -> viewModel.loadCommentsPage(pageNo) },
+                onOpenInOriginalWeb = {
+                    val targetDiscussion = state.discussionUrl ?: state.commentsPage?.threadUrl
+                    viewModel.closeComments()
+                    viewModel.switchMode(ActiveRenderMode.ORIGINAL)
+                    if (!targetDiscussion.isNullOrBlank()) {
+                        webViewRef?.postDelayed({
+                            webViewRef?.loadUrl(targetDiscussion)
+                        }, 180L)
+                    }
+                },
+                onOpenInBrowser = {
+                    val target = state.discussionUrl ?: state.commentsPage?.threadUrl ?: state.url
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                    }
+                }
+            )
+        }
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -604,14 +669,16 @@ private fun ReaderWebViewHost(
     isDark: Boolean,
     savedScrollRatio: Float,
     assetLoader: WebViewAssetLoader,
+    apiClient: ScpApiClient,
     onWebViewReady: (WebView) -> Unit,
     onProgressChanged: (Int) -> Unit,
     onWebErrorChange: (WikidotErrorInfo?) -> Unit,
     onLiveSubRouteChanged: (String, String) -> Unit,
     onOpenInternalArticle: (String, String) -> Unit,
     onSwitchToOriginal: () -> Unit,
+    onOpenComments: () -> Unit,
     onTagClick: (String) -> Unit,
-    onLivePageMeta: (String, String, Boolean) -> Unit,
+    onLivePageMeta: (String, String, Boolean, String, String) -> Unit,
     onScrollProgress: (Float) -> Unit,
     onOpenExternalUrl: (String) -> Unit
 ) {
@@ -623,6 +690,7 @@ private fun ReaderWebViewHost(
     bridgeHolder.value = NativeBridgeCallbacks(
         onOpenInternalArticle = onOpenInternalArticle,
         onSwitchToOriginal = onSwitchToOriginal,
+        onOpenComments = onOpenComments,
         onTagClick = onTagClick,
         onLivePageMeta = onLivePageMeta,
         onScrollProgress = onScrollProgress
@@ -695,10 +763,14 @@ private fun ReaderWebViewHost(
                     this.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                     this.settings.userAgentString = ScpApiClient.USER_AGENT
                     this.settings.mediaPlaybackRequiresUserGesture = false
-                    // 关闭 WebView 自带的算法压暗：深色适配由注入层按背景亮度统一处理，
-                    // 否则 Android 13+ 会二次反色，复杂主题的配色会彻底走形。
+                    // 关闭 WebView 自带的算法压暗与旧版 ForceDark：深色适配由动态 CSS 注入层统一处理，
+                    // 避免系统强制反色导致图片变黑/隐身或复杂主题配色走形。
                     if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
                         WebSettingsCompat.setAlgorithmicDarkeningAllowed(this.settings, false)
+                    }
+                    @Suppress("DEPRECATION")
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+                        WebSettingsCompat.setForceDark(this.settings, WebSettingsCompat.FORCE_DARK_OFF)
                     }
                 }
                 if (BuildConfig.DEBUG) {
@@ -718,13 +790,32 @@ private fun ReaderWebViewHost(
                         }
 
                         @JavascriptInterface
+                        fun openComments() {
+                            post { bridgeHolder.value?.onOpenComments?.invoke() }
+                        }
+
+                        @JavascriptInterface
                         fun onTagClick(tag: String) {
                             post { bridgeHolder.value?.onTagClick?.invoke(tag) }
                         }
 
                         @JavascriptInterface
-                        fun onPageMeta(title: String, rating: String, alreadyDark: Boolean) {
-                            post { bridgeHolder.value?.onLivePageMeta?.invoke(title, rating, alreadyDark) }
+                        fun onPageMeta(
+                            title: String,
+                            rating: String,
+                            alreadyDark: Boolean,
+                            discussionUrl: String,
+                            commentCount: String
+                        ) {
+                            post {
+                                bridgeHolder.value?.onLivePageMeta?.invoke(
+                                    title,
+                                    rating,
+                                    alreadyDark,
+                                    discussionUrl,
+                                    commentCount
+                                )
+                            }
                         }
 
                         @JavascriptInterface
@@ -750,6 +841,31 @@ private fun ReaderWebViewHost(
                 ): WebResourceResponse? {
                     val reqUri = request?.url ?: return null
                     if (reqUri.host == com.scponlinedb.android.data.cache.OfflineCacheManager.ASSET_HOST) {
+                        if (reqUri.path == "/img-proxy") {
+                            val targetUrl = reqUri.getQueryParameter("url").orEmpty()
+                            if (targetUrl.startsWith("http://", ignoreCase = true) ||
+                                targetUrl.startsWith("https://", ignoreCase = true)
+                            ) {
+                                val fetched = apiClient.fetchImageWithFallbackBlocking(
+                                    rawUrl = targetUrl,
+                                    referer = url.ifBlank { "${settings.baseUrlFor(site)}/" }
+                                )
+                                if (fetched != null) {
+                                    return WebResourceResponse(
+                                        fetched.second,
+                                        null,
+                                        200,
+                                        "OK",
+                                        mapOf(
+                                            "Access-Control-Allow-Origin" to "*",
+                                            "Cache-Control" to "max-age=86400"
+                                        ),
+                                        ByteArrayInputStream(fetched.first)
+                                    )
+                                }
+                            }
+                            return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                        }
                         return assetLoader.shouldInterceptRequest(reqUri)
                     }
                     // Short-circuit blocked third-party ad/analytics scripts so page load never stalls
@@ -967,8 +1083,9 @@ private fun ReaderWebViewHost(
 private data class NativeBridgeCallbacks(
     val onOpenInternalArticle: (String, String) -> Unit,
     val onSwitchToOriginal: () -> Unit,
+    val onOpenComments: () -> Unit,
     val onTagClick: (String) -> Unit,
-    val onLivePageMeta: (String, String, Boolean) -> Unit,
+    val onLivePageMeta: (String, String, Boolean, String, String) -> Unit,
     val onScrollProgress: (Float) -> Unit
 )
 
@@ -1207,11 +1324,11 @@ private fun ReaderSettingsSheet(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("深色模式智能反色", style = MaterialTheme.typography.bodyMedium, color = palette.inkPrimary)
+                        Text("原版深色模式智能适配", style = MaterialTheme.typography.bodyMedium, color = palette.inkPrimary)
                         val hint = if (state.pageAlreadyDark) {
                             "当前条目自身为暗色主题，已自动保留作者原始色彩"
                         } else {
-                            "自动跳过暗色版式，仅对亮色 Wikidot 页面柔和护眼反色"
+                            "无滤镜动态深色渲染：亮色页面自动转深并保留图片原色与透明图可见性"
                         }
                         Text(hint, style = MaterialTheme.typography.bodySmall, color = palette.inkMuted)
                     }
@@ -1261,6 +1378,258 @@ private fun EngineChoiceCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.inkSecondary
             )
+        }
+    }
+}
+
+@Composable
+private fun CommentsSheetContent(
+    state: ReaderUiState,
+    onRefresh: () -> Unit,
+    onSelectPage: (Int) -> Unit,
+    onOpenInOriginalWeb: () -> Unit,
+    onOpenInBrowser: () -> Unit
+) {
+    val palette = LocalScpPalette.current
+    val page = state.commentsPage
+    val totalCount = state.commentCount ?: page?.totalCount
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = totalCount?.let { "文档讨论区 ($it)" } ?: "文档讨论区",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.inkPrimary
+                )
+                Text(
+                    text = page?.let { "第 ${it.currentPage} / ${it.totalPages} 页 · Wikidot 实时讨论串" }
+                        ?: "Wikidot 实时讨论串（支持切换原版发帖回复）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onOpenInOriginalWeb,
+                    shape = RoundedCornerShape(4.dp),
+                    border = BorderStroke(1.dp, palette.crimson),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "原版回复",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.crimson
+                    )
+                }
+                IconButton(onClick = onRefresh) {
+                    Icon(Icons.Default.Refresh, contentDescription = "刷新评论", tint = palette.inkSecondary)
+                }
+            }
+        }
+
+        HorizontalDivider(color = palette.border)
+
+        when {
+            state.commentsLoading -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = palette.crimson,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = "正在拉取 Wikidot 讨论串...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.inkSecondary
+                        )
+                    }
+                }
+            }
+
+            state.commentsError != null -> {
+                DossierMessageBox(
+                    title = "无法加载评论区",
+                    message = state.commentsError,
+                    primaryLabel = "重试加载",
+                    onPrimaryClick = onRefresh,
+                    secondaryLabel = "前往原版页面",
+                    onSecondaryClick = onOpenInOriginalWeb
+                )
+            }
+
+            page == null || page.comments.isEmpty() -> {
+                DossierMessageBox(
+                    title = "暂无评论内容",
+                    message = "该页暂无公开回复，你可以前往原版讨论区查看或发表首条评论。",
+                    primaryLabel = "打开原版讨论区",
+                    onPrimaryClick = onOpenInOriginalWeb,
+                    secondaryLabel = "浏览器打开",
+                    onSecondaryClick = onOpenInBrowser
+                )
+            }
+
+            else -> {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(440.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(page.comments, key = { it.id }) { comment ->
+                        ForumCommentCard(comment = comment)
+                    }
+                }
+
+                if (page.totalPages > 1) {
+                    HorizontalDivider(color = palette.border)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSelectPage((page.currentPage - 1).coerceAtLeast(1)) },
+                            enabled = page.currentPage > 1 && !state.commentsLoading,
+                            shape = RoundedCornerShape(4.dp),
+                            border = BorderStroke(1.dp, palette.borderStrong),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("上一页", style = MaterialTheme.typography.labelMedium, color = palette.inkPrimary)
+                        }
+                        Text(
+                            text = "第 ${page.currentPage} / ${page.totalPages} 页",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = palette.inkSecondary
+                        )
+                        Button(
+                            onClick = { onSelectPage((page.currentPage + 1).coerceAtMost(page.totalPages)) },
+                            enabled = page.currentPage < page.totalPages && !state.commentsLoading,
+                            shape = RoundedCornerShape(4.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.crimson),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("下一页", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ForumCommentCard(comment: ForumComment) {
+    val palette = LocalScpPalette.current
+    val indentDp = (comment.depth.coerceIn(0, 3) * 12).dp
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = indentDp)
+    ) {
+        if (comment.depth > 0) {
+            Box(
+                modifier = Modifier
+                    .width(2.dp)
+                    .height(24.dp)
+                    .padding(top = 6.dp)
+                    .background(palette.crimson.copy(alpha = 0.5f))
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+        Surface(
+            modifier = Modifier.weight(1f),
+            color = palette.bgApp,
+            shape = RoundedCornerShape(4.dp),
+            border = BorderStroke(1.dp, palette.border)
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!comment.avatarUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = comment.avatarUrl,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .border(1.dp, palette.border, CircleShape)
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.AccountCircle,
+                            contentDescription = null,
+                            tint = palette.inkMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Text(
+                        text = comment.author,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (comment.timestamp.isNotBlank()) {
+                        Text(
+                            text = comment.timestamp,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.inkMuted,
+                            maxLines = 1
+                        )
+                    }
+                }
+                if (comment.title.isNotBlank() && !comment.title.startsWith("Re:", ignoreCase = true)) {
+                    Text(
+                        text = comment.title,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.crimson
+                    )
+                }
+                SelectionContainer {
+                    Text(
+                        text = comment.bodyText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.inkPrimary
+                    )
+                }
+            }
         }
     }
 }

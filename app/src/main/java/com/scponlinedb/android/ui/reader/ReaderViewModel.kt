@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.scponlinedb.android.data.model.ActiveRenderMode
 import com.scponlinedb.android.data.model.AppSettings
+import com.scponlinedb.android.data.model.ForumThreadPage
 import com.scponlinedb.android.data.model.OriginBranch
 import com.scponlinedb.android.data.model.ReadingEnginePreference
 import com.scponlinedb.android.data.model.ScpArticle
@@ -38,6 +39,12 @@ data class ReaderUiState(
     val pageAlreadyDark: Boolean = false,
     val savedScrollRatio: Float = 0f,
     val collapsiblesExpanded: Boolean = false,
+    val discussionUrl: String? = null,
+    val commentCount: Int? = null,
+    val commentsVisible: Boolean = false,
+    val commentsLoading: Boolean = false,
+    val commentsError: String? = null,
+    val commentsPage: ForumThreadPage? = null,
     val snackbarMessage: String? = null
 ) {
     val originBranch: OriginBranch
@@ -65,6 +72,7 @@ class ReaderViewModel(
 
     private var favoriteJob: Job? = null
     private var loadJob: Job? = null
+    private var commentsJob: Job? = null
     @Volatile
     private var userOverrodeMode: Boolean = false
 
@@ -127,7 +135,13 @@ class ReaderViewModel(
                     error = null,
                     pageAlreadyDark = false,
                     savedScrollRatio = savedRatio,
-                    collapsiblesExpanded = false
+                    collapsiblesExpanded = false,
+                    discussionUrl = null,
+                    commentCount = null,
+                    commentsVisible = false,
+                    commentsLoading = false,
+                    commentsError = null,
+                    commentsPage = null
                 )
             }
 
@@ -153,6 +167,8 @@ class ReaderViewModel(
                         url = if (liveNavigatedAway) st.url else article.url,
                         title = if (liveNavigatedAway) st.title else article.title,
                         rating = article.rating ?: st.rating,
+                        discussionUrl = if (liveNavigatedAway) st.discussionUrl else (article.discussionUrl ?: st.discussionUrl),
+                        commentCount = if (liveNavigatedAway) st.commentCount else (article.commentCount ?: st.commentCount),
                         activeMode = resolvedMode,
                         isCached = article.isCached || article.fromCache,
                         loading = false,
@@ -302,13 +318,22 @@ class ReaderViewModel(
         }
     }
 
-    fun onLivePageMeta(title: String, ratingStr: String, pageAlreadyDark: Boolean) {
+    fun onLivePageMeta(
+        title: String,
+        ratingStr: String,
+        pageAlreadyDark: Boolean,
+        discussionUrl: String = "",
+        commentCountStr: String = ""
+    ) {
         val parsedRating = ratingStr.toIntOrNull()
+        val parsedComments = commentCountStr.toIntOrNull()
         _uiState.update { st ->
             st.copy(
                 title = title.ifBlank { st.title },
                 rating = parsedRating ?: st.rating,
-                pageAlreadyDark = pageAlreadyDark
+                pageAlreadyDark = pageAlreadyDark,
+                discussionUrl = discussionUrl.takeIf { it.isNotBlank() } ?: st.discussionUrl,
+                commentCount = parsedComments ?: st.commentCount
             )
         }
         val st = _uiState.value
@@ -323,6 +348,71 @@ class ReaderViewModel(
         }
     }
 
+    fun openComments() {
+        val st = _uiState.value
+        _uiState.update { it.copy(commentsVisible = true, commentsError = null) }
+        val loaded = st.commentsPage
+        if (loaded != null && loaded.threadUrl == st.discussionUrl && loaded.comments.isNotEmpty()) {
+            return
+        }
+        loadCommentsPage(pageNo = 1)
+    }
+
+    fun closeComments() {
+        _uiState.update { it.copy(commentsVisible = false) }
+    }
+
+    fun loadCommentsPage(pageNo: Int = 1) {
+        commentsJob?.cancel()
+        commentsJob = viewModelScope.launch {
+            _uiState.update { it.copy(commentsLoading = true, commentsError = null) }
+            try {
+                val st = _uiState.value
+                var threadUrl = st.discussionUrl ?: st.article?.discussionUrl
+                if (threadUrl.isNullOrBlank()) {
+                    val fresh = repository.loadArticle(
+                        site = st.site,
+                        slug = st.slug,
+                        forceOnline = true,
+                        preferCache = false
+                    )
+                    threadUrl = fresh.discussionUrl
+                    _uiState.update {
+                        it.copy(
+                            discussionUrl = fresh.discussionUrl ?: it.discussionUrl,
+                            commentCount = fresh.commentCount ?: it.commentCount
+                        )
+                    }
+                }
+                if (threadUrl.isNullOrBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            commentsLoading = false,
+                            commentsError = "该条目暂未发现 Wikidot 讨论串，可在原版渲染模式页面底部点击「讨论」查看或创建。"
+                        )
+                    }
+                    return@launch
+                }
+                val page = repository.loadForumComments(st.site, threadUrl, pageNo.coerceAtLeast(1))
+                _uiState.update {
+                    it.copy(
+                        commentsLoading = false,
+                        commentsError = null,
+                        commentsPage = page,
+                        commentCount = page.totalCount ?: it.commentCount
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        commentsLoading = false,
+                        commentsError = e.message ?: "评论加载失败，请检查网络连接"
+                    )
+                }
+            }
+        }
+    }
+
     fun onScrollProgress(ratio: Float) {
         val st = _uiState.value
         viewModelScope.launch {
@@ -334,6 +424,14 @@ class ReaderViewModel(
         val next = !_uiState.value.collapsiblesExpanded
         _uiState.update { it.copy(collapsiblesExpanded = next) }
         return next
+    }
+
+    fun setCollapsiblesExpanded(expanded: Boolean) {
+        _uiState.update { it.copy(collapsiblesExpanded = expanded) }
+    }
+
+    fun showTransientMessage(message: String) {
+        _uiState.update { it.copy(snackbarMessage = message) }
     }
 
     fun setFontSize(sizeSp: Int) {

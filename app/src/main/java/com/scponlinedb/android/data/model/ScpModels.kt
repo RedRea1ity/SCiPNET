@@ -84,11 +84,33 @@ data class ScpArticle(
     val fetchedAt: Long,
     val fromCache: Boolean = false,
     val isCached: Boolean = false,
-    val offlineFallback: Boolean = false
+    val offlineFallback: Boolean = false,
+    val discussionUrl: String? = null,
+    val commentCount: Int? = null
 ) {
     val originBranch: OriginBranch
         get() = OriginBranch.detectFromSlug(slug, site)
 }
+
+data class ForumComment(
+    val id: String,
+    val title: String,
+    val author: String,
+    val avatarUrl: String?,
+    val timestamp: String,
+    val bodyText: String,
+    val depth: Int = 0
+)
+
+data class ForumThreadPage(
+    val threadUrl: String,
+    val threadId: String?,
+    val threadTitle: String,
+    val currentPage: Int,
+    val totalPages: Int,
+    val totalCount: Int?,
+    val comments: List<ForumComment>
+)
 
 @Serializable
 data class CatalogEntry(

@@ -77,6 +77,21 @@ object CleanHtmlTemplate {
             """.trimIndent()
         } else ""
 
+        val commentCountLabel = article.commentCount?.let { "共 $it 条讨论" } ?: "查看 Wikidot 讨论串与读者评论"
+        val commentBtnLabel = article.commentCount?.let { "查看评论 ($it)" } ?: "查看评论"
+        val bottomCommentsCard = """
+            <section class="discussion-card">
+              <div class="discussion-card-info">
+                <strong>文档讨论区 // DISCUSSION</strong>
+                <span>$commentCountLabel</span>
+              </div>
+              <div class="discussion-card-actions">
+                <button type="button" class="switch-btn" data-action="open-comments">$commentBtnLabel</button>
+                <button type="button" class="ghost-btn" data-action="switch-original">原版页面</button>
+              </div>
+            </section>
+        """.trimIndent()
+
         return """
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -211,7 +226,13 @@ object CleanHtmlTemplate {
   .reader-body code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 3px; }
   .reader-body pre { padding: 12px; overflow-x: auto; border: 1px solid var(--border); border-radius: 4px; }
   .reader-body pre code { border: none; padding: 0; background: transparent; }
-  .reader-body img { max-width: 100%; height: auto; border-radius: 3px; }
+  .reader-body img {
+    max-width: 100%;
+    height: auto;
+    border-radius: 3px;
+    mix-blend-mode: normal !important;
+  }
+  ${if (isDark) ".reader-body img.scp-img-paper { background-color: rgba(244, 243, 238, 0.92); padding: 2px; }" else ""}
   .reader-body .scp-image-block {
     margin: 16px auto; max-width: 100%;
     border: 1px solid var(--border-strong);
@@ -219,6 +240,103 @@ object CleanHtmlTemplate {
     border-radius: 4px; overflow: hidden;
   }
   .reader-body .scp-image-block img { display: block; width: 100%; border-radius: 0; }
+  .reader-body .scp-img-fallback {
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 10px 12px; margin: 8px 0;
+    border: 1px dashed var(--border-strong); border-radius: 4px;
+    background: var(--surface); color: var(--ink-muted);
+    font-size: 12.5px; cursor: pointer; text-align: center;
+  }
+  .reader-body sup.footnoteref {
+    line-height: 0;
+    vertical-align: super;
+  }
+  .reader-body sup.footnoteref a.footnoteref,
+  .reader-body a[data-footnote-target],
+  .reader-body .fnnum {
+    display: inline-block;
+    padding: 0 4px;
+    margin: 0 1px;
+    border: 1px solid var(--crimson);
+    border-radius: 3px;
+    background: var(--crimson-soft);
+    color: var(--crimson) !important;
+    font-size: 0.78em;
+    font-weight: 700;
+    line-height: 1.35;
+    text-decoration: none;
+    cursor: pointer;
+  }
+  .reader-body .fncon { display: none; }
+  .scp-fn-backdrop {
+    position: fixed; inset: 0; z-index: 9998;
+    background: rgba(0, 0, 0, ${if (isDark) "0.35" else "0.14"});
+    display: none;
+  }
+  .scp-fn-backdrop.visible { display: block; }
+  .scp-fn-popover {
+    position: fixed; z-index: 9999;
+    max-width: min(360px, calc(100vw - 24px));
+    min-width: 220px;
+    max-height: 55vh;
+    overflow-y: auto;
+    border: 1px solid var(--border-strong);
+    border-top: 3px solid var(--crimson);
+    border-radius: 5px;
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, ${if (isDark) "0.55" else "0.22"});
+    padding: 10px 12px;
+    font-size: 0.88em;
+    line-height: 1.6;
+    display: none;
+  }
+  .scp-fn-popover.visible { display: block; }
+  .scp-fn-popover-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding-bottom: 6px; margin-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+  }
+  .scp-fn-popover-title { color: var(--crimson); font-weight: 700; }
+  .scp-fn-popover-actions { display: flex; align-items: center; gap: 8px; }
+  .scp-fn-btn {
+    border: 1px solid var(--border); background: var(--bg);
+    color: var(--ink-sec); border-radius: 3px;
+    padding: 2px 7px; font-size: 11px; cursor: pointer;
+  }
+  .scp-fn-popover-body p { margin: 0 0 6px; }
+  .scp-fn-popover-body p:last-child { margin-bottom: 0; }
+  .scp-fn-popover-body a { color: var(--crimson); text-decoration: none; border-bottom: 1px dotted var(--crimson); }
+  .discussion-card {
+    margin-top: 28px;
+    padding: 13px 14px;
+    border: 1px solid var(--border-strong);
+    border-left: 3px solid var(--crimson);
+    border-radius: 4px;
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .discussion-card-info { display: flex; flex-direction: column; gap: 2px; }
+  .discussion-card-info strong {
+    font-size: 13px;
+    color: var(--ink);
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+  }
+  .discussion-card-info span { font-size: 12px; color: var(--ink-sec); }
+  .discussion-card-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .ghost-btn {
+    padding: 6px 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 3px;
+    background: var(--bg);
+    color: var(--ink);
+    font-weight: 600;
+    font-size: 12.5px;
+  }
   .reader-body .scp-image-caption {
     padding: 8px 10px; font-size: 0.84em; text-align: center;
     color: var(--ink-sec); border-top: 1px solid var(--border);
@@ -340,25 +458,125 @@ object CleanHtmlTemplate {
     </header>
     $complexCssBanner
     <div class="reader-body">${article.cleanHtml}</div>
+    $bottomCommentsCard
     <footer class="license-footer">
       <div>SOURCE: <a href="${esc(article.url)}">${esc(article.url)}</a></div>
       <div>LICENSE: CC BY-SA 3.0 · SCP Foundation Wiki</div>
     </footer>
   </article>
+  <div id="scp-fn-backdrop" class="scp-fn-backdrop"></div>
+  <div id="scp-fn-popover" class="scp-fn-popover" role="dialog" aria-live="polite">
+    <div class="scp-fn-popover-head">
+      <span id="scp-fn-title" class="scp-fn-popover-title">脚注</span>
+      <div class="scp-fn-popover-actions">
+        <button type="button" id="scp-fn-jump" class="scp-fn-btn">定位底部</button>
+        <button type="button" id="scp-fn-close" class="scp-fn-btn">关闭</button>
+      </div>
+    </div>
+    <div id="scp-fn-body" class="scp-fn-popover-body"></div>
+  </div>
 <script>
 (function() {
-  // Initialize YUI tab panels
+  var PROXY_BASE = 'https://appassets.androidplatform.net/img-proxy?url=';
+
+  function buildImageCandidates(origUrl) {
+    if (!origUrl || origUrl.indexOf('data:') === 0 || origUrl.indexOf('https://appassets.androidplatform.net/') === 0) {
+      return [];
+    }
+    var list = [];
+    function add(u, ref) {
+      if (!u) return;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].url === u && list[i].ref === ref) return;
+      }
+      list.push({ url: u, ref: ref });
+    }
+    var altProto = origUrl.indexOf('https://') === 0
+      ? 'http://' + origUrl.substring(8)
+      : (origUrl.indexOf('http://') === 0 ? 'https://' + origUrl.substring(7) : '');
+    if (altProto) add(altProto, 'no-referrer');
+    var wd = origUrl.match(/^https?:\/\/([a-z0-9-]+)\.wdfiles\.com(\/local--files\/.*)$/i);
+    if (wd) {
+      add('https://' + wd[1] + '.wikidot.com' + wd[2], 'no-referrer');
+      add('http://' + wd[1] + '.wdfiles.com' + wd[2], 'no-referrer');
+    }
+    var wk = origUrl.match(/^https?:\/\/([a-z0-9-]+)\.wikidot\.com(\/local--files\/.*)$/i);
+    if (wk) {
+      add('https://' + wk[1] + '.wdfiles.com' + wk[2], 'no-referrer');
+      add('http://' + wk[1] + '.wdfiles.com' + wk[2], 'no-referrer');
+    }
+    add(origUrl, 'origin-when-cross-origin');
+    add(PROXY_BASE + encodeURIComponent(origUrl), 'no-referrer');
+    return list;
+  }
+
+  function applyDarkPaperBacking(im) {
+    if (!${isDark}) return;
+    if (im.closest('.printuser')) return;
+    var src = (im.getAttribute('data-orig-src') || im.getAttribute('src') || '').toLowerCase();
+    var isLikelyTransparent = /\.(png|svg|gif)(\?|#|$)/i.test(src) || !!im.closest('.scp-image-block');
+    if (isLikelyTransparent && (im.naturalWidth === 0 || (im.naturalWidth > 28 && im.naturalHeight > 28))) {
+      im.classList.add('scp-img-paper');
+    }
+  }
+
+  function showImageFallback(im) {
+    if (im.__scpFallbackEl) {
+      im.__scpFallbackEl.style.display = 'flex';
+      return;
+    }
+    var alt = (im.getAttribute('alt') || '图片资源').trim();
+    var box = document.createElement('div');
+    box.className = 'scp-img-fallback';
+    box.textContent = '[ ' + alt + ' 加载失败 · 点击重试 ]';
+    box.addEventListener('click', function() {
+      box.style.display = 'none';
+      im.style.display = '';
+      im.__scpStep = 0;
+      var orig = im.getAttribute('data-orig-src') || im.getAttribute('src') || '';
+      im.src = PROXY_BASE + encodeURIComponent(orig) + '&t=' + Date.now();
+    });
+    im.__scpFallbackEl = box;
+    im.style.display = 'none';
+    if (im.parentNode) im.parentNode.insertBefore(box, im.nextSibling);
+  }
+
+  function advanceImageFallback(im) {
+    var orig = im.getAttribute('data-orig-src') || im.getAttribute('src') || '';
+    if (!im.__scpQueue) {
+      im.__scpQueue = buildImageCandidates(orig);
+      im.__scpStep = 0;
+    }
+    if (im.__scpStep < im.__scpQueue.length) {
+      var next = im.__scpQueue[im.__scpStep++];
+      try { im.referrerPolicy = next.ref; } catch (_) {}
+      im.src = next.url;
+      return;
+    }
+    showImageFallback(im);
+  }
+
   document.querySelectorAll('.reader-body img').forEach(function(im) {
+    if (!im.getAttribute('data-orig-src')) {
+      im.setAttribute('data-orig-src', im.getAttribute('src') || im.getAttribute('data-src') || '');
+    }
     im.referrerPolicy = 'no-referrer';
     im.loading = 'eager';
-    im.addEventListener('error', function() {
-      if (this.__scpRetried) return;
-      this.__scpRetried = true;
-      var cur = this.getAttribute('src') || '';
-      if (cur.indexOf('http://') === 0) {
-        this.src = 'https://' + cur.substring(7);
-      }
+    im.addEventListener('load', function() {
+      if (im.__scpFallbackEl) im.__scpFallbackEl.style.display = 'none';
+      im.style.display = '';
+      applyDarkPaperBacking(im);
     });
+    im.addEventListener('error', function() {
+      advanceImageFallback(im);
+    });
+    if (im.complete) {
+      if (im.naturalWidth === 0) {
+        advanceImageFallback(im);
+      } else {
+        applyDarkPaperBacking(im);
+      }
+    }
   });
 
   // Prevent fixed-height link boxes (e.g. canon hubs with height:30em) from overflowing & overlapping
@@ -436,7 +654,90 @@ object CleanHtmlTemplate {
     panels.forEach(function(p, i) { p.style.display = i === activeIdx ? 'block' : 'none'; });
   });
 
+  var fnBackdrop = document.getElementById('scp-fn-backdrop');
+  var fnPopover = document.getElementById('scp-fn-popover');
+  var fnTitle = document.getElementById('scp-fn-title');
+  var fnBody = document.getElementById('scp-fn-body');
+  var fnJump = document.getElementById('scp-fn-jump');
+  var fnClose = document.getElementById('scp-fn-close');
+  var activeFnTrigger = null;
+  var activeFnTargetId = null;
+
+  function closeFootnotePopover() {
+    if (fnPopover) fnPopover.classList.remove('visible');
+    if (fnBackdrop) fnBackdrop.classList.remove('visible');
+    activeFnTrigger = null;
+    activeFnTargetId = null;
+  }
+
+  function showFootnotePopover(triggerEl, label, htmlContent, targetId) {
+    if (!fnPopover || !fnBody) return;
+    if (activeFnTrigger === triggerEl && fnPopover.classList.contains('visible')) {
+      closeFootnotePopover();
+      return;
+    }
+    activeFnTrigger = triggerEl;
+    activeFnTargetId = targetId || null;
+    fnTitle.textContent = label ? ('脚注 #' + label) : '备注 / Footnote';
+    fnBody.innerHTML = htmlContent;
+    if (fnJump) fnJump.style.display = targetId ? 'inline-block' : 'none';
+
+    fnPopover.style.visibility = 'hidden';
+    fnPopover.classList.add('visible');
+    if (fnBackdrop) fnBackdrop.classList.add('visible');
+
+    var rect = triggerEl.getBoundingClientRect();
+    var vw = window.innerWidth || document.documentElement.clientWidth || 360;
+    var vh = window.innerHeight || document.documentElement.clientHeight || 640;
+    var pw = fnPopover.offsetWidth || 280;
+    var ph = fnPopover.offsetHeight || 120;
+
+    var left = Math.max(12, Math.min(vw - pw - 12, rect.left + rect.width / 2 - pw / 2));
+    var top = rect.bottom + 8;
+    if (top + ph > vh - 16) {
+      top = Math.max(12, rect.top - ph - 8);
+    }
+    fnPopover.style.left = Math.round(left) + 'px';
+    fnPopover.style.top = Math.round(top) + 'px';
+    fnPopover.style.visibility = 'visible';
+  }
+
+  if (fnBackdrop) fnBackdrop.addEventListener('click', closeFootnotePopover);
+  if (fnClose) fnClose.addEventListener('click', closeFootnotePopover);
+  if (fnJump) {
+    fnJump.addEventListener('click', function() {
+      var id = activeFnTargetId;
+      closeFootnotePopover();
+      if (id) {
+        var el = document.getElementById(id);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    });
+  }
+
+  function extractFootnoteHtml(targetEl) {
+    var clone = targetEl.cloneNode(true);
+    var backLink = clone.querySelector('a[data-footnote-back], a:first-child');
+    if (backLink && /^\d+$/.test((backLink.textContent || '').trim())) {
+      var nextSib = backLink.nextSibling;
+      backLink.remove();
+      if (nextSib && nextSib.nodeType === 3) {
+        nextSib.textContent = nextSib.textContent.replace(/^\s*[\.\):：]\s*/, '');
+      }
+    }
+    return clone.innerHTML.trim();
+  }
+
   document.addEventListener('click', function(e) {
+    var commentsBtn = e.target.closest('[data-action="open-comments"]');
+    if (commentsBtn) {
+      e.preventDefault();
+      if (window.ScpNativeBridge && window.ScpNativeBridge.openComments) {
+        window.ScpNativeBridge.openComments();
+      }
+      return;
+    }
+
     var switchBtn = e.target.closest('[data-action="switch-original"]');
     if (switchBtn) {
       e.preventDefault();
@@ -486,13 +787,36 @@ object CleanHtmlTemplate {
       return;
     }
 
-    // Footnotes
-    var fnRef = e.target.closest('a[data-footnote-target]');
+    // Footnotes: show floating popover note instead of jumping straight to bottom
+    var fnRef = e.target.closest('a[data-footnote-target], a.footnoteref');
     if (fnRef) {
       e.preventDefault();
-      var target = document.getElementById(fnRef.getAttribute('data-footnote-target'));
-      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      var targetId = fnRef.getAttribute('data-footnote-target');
+      if (!targetId) {
+        var refId = fnRef.id || '';
+        if (refId.indexOf('footnoteref-') === 0) {
+          targetId = 'footnote-' + refId.substring(12);
+        } else {
+          var num = (fnRef.textContent || '').trim();
+          if (/^\d+$/.test(num)) targetId = 'footnote-' + num;
+        }
+      }
+      var target = targetId ? document.getElementById(targetId) : null;
+      if (target) {
+        var noteHtml = extractFootnoteHtml(target);
+        var labelNum = (fnRef.textContent || '').trim();
+        showFootnotePopover(fnRef, labelNum, noteHtml, targetId);
+      }
       return;
+    }
+    var fnNum = e.target.closest('.fnnum');
+    if (fnNum) {
+      var fnCon = fnNum.nextElementSibling;
+      if (fnCon && fnCon.classList && fnCon.classList.contains('fncon')) {
+        e.preventDefault();
+        showFootnotePopover(fnNum, (fnNum.textContent || '').trim(), fnCon.innerHTML.trim(), null);
+        return;
+      }
     }
     var fnBack = e.target.closest('a[data-footnote-back]');
     if (fnBack) {
