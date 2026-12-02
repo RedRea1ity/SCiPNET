@@ -158,7 +158,7 @@ object OriginalWebViewInjector {
                   '  overflow-wrap: break-word !important;' +
                   '  word-wrap: break-word !important;' +
                   '}' +
-                  '#page-content *:not(table):not(thead):not(tbody):not(tr):not(td):not(th):not(pre):not(code):not(img):not(svg):not(canvas):not(video):not(picture) {' +
+                  '#page-content *:not(table):not(thead):not(tbody):not(tr):not(td):not(th):not(pre):not(code):not(img):not(svg):not(canvas):not(video):not(picture):not(iframe) {' +
                   '  max-width: 100% !important;' +
                   '  min-width: 0 !important;' +
                   '  box-sizing: border-box !important;' +
@@ -751,12 +751,19 @@ object OriginalWebViewInjector {
     }
 
     /**
-     * Replaces or hides sub-frame iframes (e.g. styleFrame, interwiki, credit:backmodule)
-     * that failed to load so Chromium's default gray "Webpage not available" robot error
-     * never leaks inside the article body.
+     * Handles genuine sub-frame iframe load failures strictly by exact URL (or Wikidot [[html]] hash)
+     * matching — NEVER by host-only matching, so an unrelated image/CSS/font failure on wdfiles.com
+     * can never kill healthy interactive [[html]] or local--code modules.
+     * Hidden helper frames (styleFrame/interwiki/credit:backmodule) are hidden quietly; visible
+     * interactive modules auto-retry once before showing an interactive retry + browser-open bar.
      */
-    fun buildIsolateFailedIframeScript(failingUrl: String): String {
+    fun buildIsolateFailedIframeScript(failingUrl: String, errorDesc: String = ""): String {
         val escaped = failingUrl
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\n", "")
+            .replace("\r", "")
+        val escapedErr = errorDesc
             .replace("\\", "\\\\")
             .replace("'", "\\'")
             .replace("\n", "")
@@ -765,26 +772,129 @@ object OriginalWebViewInjector {
             (function() {
               try {
                 var target = '$escaped';
-                var pathPart = target.replace(/^https?:\/\/[^/]+/i, '').split('?')[0];
-                var hostPart = (target.match(/^https?:\/\/([^/]+)/i) || [,'wdfiles.com'])[1];
+                var errDesc = '$escapedErr';
+                if (!target) return;
+
+                var tUrl = null;
+                try { tUrl = new URL(target, window.location.href); } catch (_) { return; }
+                var tHost = (tUrl.hostname || '').toLowerCase();
+                var tPath = (tUrl.pathname || '').replace(/\/+$/, '');
+                if (!tPath || tPath === '/') return;
+
+                // Extract Wikidot [[html]] hash when /<slug>/html/<hash> redirects to /local--html/<slug>/<hash>/...
+                var tHashMatch = tPath.match(/\/(?:local--)?html\/[^/]+\/([a-f0-9-]{12,})/i) ||
+                  tPath.match(/\/html\/([a-f0-9-]{12,})/i);
+                var tHash = tHashMatch ? tHashMatch[1].toLowerCase() : '';
+
                 var frames = document.querySelectorAll('iframe');
                 for (var i = 0; i < frames.length; i++) {
                   var f = frames[i];
-                  var src = f.getAttribute('src') || '';
-                  var match = (pathPart && src.indexOf(pathPart) >= 0) || (src.indexOf(hostPart) >= 0);
-                  if (!match) continue;
-                  var isStyleOrHidden = src.indexOf('styleFrame') >= 0 ||
-                    src.indexOf('interwiki') >= 0 ||
+                  var rawSrc = f.getAttribute('src') || '';
+                  if (!rawSrc) continue;
+                  var fUrl = null;
+                  try { fUrl = new URL(rawSrc, window.location.href); } catch (_) { continue; }
+                  var fHost = (fUrl.hostname || '').toLowerCase();
+                  var fPath = (fUrl.pathname || '').replace(/\/+$/, '');
+
+                  var exactMatch = (fHost === tHost && fPath === tPath);
+                  var hashMatch = !!(tHash && fPath.toLowerCase().indexOf(tHash) >= 0);
+                  if (!exactMatch && !hashMatch) continue;
+
+                  var lowerSrc = rawSrc.toLowerCase();
+                  var isHelperOrHidden = lowerSrc.indexOf('styleframe') >= 0 ||
+                    lowerSrc.indexOf('interwiki') >= 0 ||
+                    lowerSrc.indexOf('credit%3abackmodule') >= 0 ||
+                    lowerSrc.indexOf('credit:backmodule') >= 0 ||
                     window.getComputedStyle(f).display === 'none' ||
                     f.offsetHeight <= 4;
-                  f.style.setProperty('display', 'none', 'important');
-                  if (!isStyleOrHidden && !f.getAttribute('data-scp-iframe-isolated')) {
-                    f.setAttribute('data-scp-iframe-isolated', '1');
-                    var note = document.createElement('div');
-                    note.style.cssText = 'margin:6px 0;padding:7px 10px;border:1px dashed #6E7685;border-radius:3px;font-family:monospace;font-size:11.5px;color:#8D94A2;background:rgba(128,128,128,0.08);';
-                    note.textContent = '// 内嵌扩展模块 [' + hostPart + '] 暂不可达 · 已由 SCiPNET 安全隔离';
-                    if (f.parentNode) f.parentNode.insertBefore(note, f.nextSibling);
+
+                  if (isHelperOrHidden) {
+                    f.style.setProperty('display', 'none', 'important');
+                    continue;
                   }
+
+                  // Avoid double-triggering while an automatic retry is already in flight
+                  var retryingAt = parseInt(f.getAttribute('data-scp-iframe-retrying-at') || '0', 10);
+                  if (retryingAt > 0 && (Date.now() - retryingAt) < 4500) {
+                    continue;
+                  }
+
+                  if (!f.__scpLoadBound) {
+                    f.__scpLoadBound = true;
+                    (function(frameEl) {
+                      frameEl.addEventListener('load', function() {
+                        frameEl.removeAttribute('data-scp-iframe-retrying-at');
+                        if (frameEl.__scpErrCard) frameEl.__scpErrCard.style.display = 'none';
+                        frameEl.style.removeProperty('display');
+                      });
+                    })(f);
+                  }
+
+                  var retryCount = parseInt(f.getAttribute('data-scp-iframe-retry') || '0', 10);
+                  if (retryCount === 0) {
+                    f.setAttribute('data-scp-iframe-retry', '1');
+                    f.setAttribute('data-scp-iframe-retrying-at', String(Date.now()));
+                    var origHref = f.getAttribute('data-scp-orig-iframe-src') || fUrl.href;
+                    f.setAttribute('data-scp-orig-iframe-src', origHref);
+                    if (origHref.indexOf('https://') === 0 && origHref.toLowerCase().indexOf('wdfiles.com/') >= 0) {
+                      f.src = 'http://' + origHref.substring(8);
+                    } else if (origHref.indexOf('http://') === 0) {
+                      f.src = 'https://' + origHref.substring(7);
+                    } else {
+                      f.src = origHref;
+                    }
+                    continue;
+                  }
+
+                  f.removeAttribute('data-scp-iframe-retrying-at');
+                  f.style.setProperty('display', 'none', 'important');
+
+                  if (f.__scpErrCard) {
+                    f.__scpErrCard.style.display = 'block';
+                    continue;
+                  }
+
+                  var card = document.createElement('div');
+                  card.style.cssText = 'margin:8px 0;padding:10px 12px;border:1px dashed #8A93A2;border-radius:4px;font-size:12px;color:#8D94A2;background:rgba(128,128,128,0.09);line-height:1.55;';
+                  var msg = document.createElement('div');
+                  msg.style.cssText = 'font-family:monospace;margin-bottom:8px;';
+                  msg.textContent = '// 互动模块 [' + (fHost || tHost) + '] 暂不可达' + (errDesc ? ' (' + errDesc + ')' : '');
+                  card.appendChild(msg);
+
+                  var btnRow = document.createElement('div');
+                  btnRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;';
+
+                  var retryBtn = document.createElement('button');
+                  retryBtn.type = 'button';
+                  retryBtn.textContent = '重试加载模块';
+                  retryBtn.style.cssText = 'padding:5px 10px;border:1px solid #9E1420;border-radius:3px;background:#9E1420;color:#fff;font-size:12px;font-weight:600;cursor:pointer;';
+                  (function(frameEl, cardEl, fallbackHref) {
+                    retryBtn.addEventListener('click', function() {
+                      cardEl.style.display = 'none';
+                      frameEl.style.removeProperty('display');
+                      frameEl.setAttribute('data-scp-iframe-retry', '1');
+                      frameEl.setAttribute('data-scp-iframe-retrying-at', String(Date.now()));
+                      frameEl.src = fallbackHref;
+                    });
+                  })(f, card, f.getAttribute('data-scp-orig-iframe-src') || fUrl.href);
+                  btnRow.appendChild(retryBtn);
+
+                  var extBtn = document.createElement('button');
+                  extBtn.type = 'button';
+                  extBtn.textContent = '浏览器独立打开';
+                  extBtn.style.cssText = 'padding:5px 10px;border:1px solid #6E7685;border-radius:3px;background:transparent;color:inherit;font-size:12px;cursor:pointer;';
+                  (function(openHref) {
+                    extBtn.addEventListener('click', function() {
+                      if (window.ScpNativeBridge && window.ScpNativeBridge.openExternalUrl) {
+                        window.ScpNativeBridge.openExternalUrl(openHref);
+                      }
+                    });
+                  })(f.getAttribute('data-scp-orig-iframe-src') || fUrl.href);
+                  btnRow.appendChild(extBtn);
+
+                  card.appendChild(btnRow);
+                  f.__scpErrCard = card;
+                  if (f.parentNode) f.parentNode.insertBefore(card, f.nextSibling);
                 }
               } catch (e) {}
             })();

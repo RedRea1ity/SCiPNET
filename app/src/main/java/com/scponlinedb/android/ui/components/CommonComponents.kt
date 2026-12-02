@@ -57,7 +57,9 @@ fun SiteBadge(
             text = site.shortBadge,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
-            color = palette.crimson
+            color = palette.crimson,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -93,7 +95,9 @@ fun OriginBranchBadge(
             text = origin.shortLabel,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
-            color = accent
+            color = accent,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -118,7 +122,9 @@ fun RatingBadge(
             text = formatted,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
-            color = color
+            color = color,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -140,7 +146,9 @@ fun StatusChip(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = color
+            color = color,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

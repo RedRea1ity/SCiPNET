@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -145,6 +146,14 @@ private val BLOCKED_TRACKER_HOSTS = setOf(
 private val OFFSET_BADGE_REGEX = Regex("/offset/(\\d+)", RegexOption.IGNORE_CASE)
 private val PAGE_BADGE_REGEX = Regex("/p/(\\d+)", RegexOption.IGNORE_CASE)
 
+private val NON_HTML_ASSET_EXT_REGEX = Regex(
+    """\.(?:png|jpe?g|gif|webp|avif|bmp|ico|svg|css|m?js|map|json|woff2?|ttf|otf|eot|mp3|ogg|wav|m4a|flac|mp4|webm|pdf)(?:[?#].*)?$""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun isLikelyNonHtmlAssetUrl(url: String): Boolean =
+    NON_HTML_ASSET_EXT_REGEX.containsMatchIn(url)
+
 private fun isBlockedTrackerHost(host: String?): Boolean {
     val h = host?.lowercase() ?: return false
     return BLOCKED_TRACKER_HOSTS.any { blocked -> h == blocked || h.endsWith(".$blocked") }
@@ -214,8 +223,8 @@ fun ReaderScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
-                        .padding(horizontal = 4.dp),
+                        .heightIn(min = 52.dp)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = onNavigateBack) {
@@ -230,37 +239,47 @@ fun ReaderScreen(
                         modifier = Modifier
                             .weight(1f)
                             .padding(end = 6.dp),
-                        verticalArrangement = Arrangement.Center
+                        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
                     ) {
-                        Text(
-                            text = state.title.ifBlank { state.slug.uppercase() },
-                            style = MaterialTheme.typography.titleSmall,
-                            color = palette.inkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                         Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = state.title.ifBlank { state.slug.uppercase() },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            iterationBadgeLabel(state.slug)?.let { iterLabel ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(palette.crimsonSoft)
+                                        .border(1.dp, palette.crimson.copy(alpha = 0.65f), RoundedCornerShape(3.dp))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = iterLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.crimson,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             SiteBadge(siteId = state.site)
                             OriginBranchBadge(origin = state.originBranch)
                             state.rating?.let { RatingBadge(rating = it) }
-                            iterationBadgeLabel(state.slug)?.let { iterLabel ->
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(palette.crimsonSoft)
-                                        .border(1.dp, palette.crimson, RoundedCornerShape(3.dp))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                                ) {
-                                    Text(
-                                        text = iterLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.crimson
-                                    )
-                                }
-                            }
                         }
                     }
 
@@ -684,7 +703,7 @@ private fun ReaderWebViewHost(
 ) {
     val palette = LocalScpPalette.current
     val lastRenderKey = remember { mutableStateOf("") }
-    val failedIframeUrls = remember { mutableSetOf<String>() }
+    val failedIframeErrors = remember { linkedMapOf<String, String>() }
     val bridgeHolder = remember { mutableStateOf<NativeBridgeCallbacks?>(null) }
 
     bridgeHolder.value = NativeBridgeCallbacks(
@@ -693,7 +712,8 @@ private fun ReaderWebViewHost(
         onOpenComments = onOpenComments,
         onTagClick = onTagClick,
         onLivePageMeta = onLivePageMeta,
-        onScrollProgress = onScrollProgress
+        onScrollProgress = onScrollProgress,
+        onOpenExternalUrl = onOpenExternalUrl
     )
 
     val renderKey = when (activeMode) {
@@ -763,6 +783,7 @@ private fun ReaderWebViewHost(
                     this.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                     this.settings.userAgentString = ScpApiClient.USER_AGENT
                     this.settings.mediaPlaybackRequiresUserGesture = false
+                    this.settings.javaScriptCanOpenWindowsAutomatically = true
                     // 关闭 WebView 自带的算法压暗与旧版 ForceDark：深色适配由动态 CSS 注入层统一处理，
                     // 避免系统强制反色导致图片变黑/隐身或复杂主题配色走形。
                     if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
@@ -821,6 +842,15 @@ private fun ReaderWebViewHost(
                         @JavascriptInterface
                         fun onScrollProgress(ratio: Float) {
                             post { bridgeHolder.value?.onScrollProgress?.invoke(ratio) }
+                        }
+
+                        @JavascriptInterface
+                        fun openExternalUrl(extUrl: String) {
+                            if (extUrl.startsWith("http://", ignoreCase = true) ||
+                                extUrl.startsWith("https://", ignoreCase = true)
+                            ) {
+                                post { bridgeHolder.value?.onOpenExternalUrl?.invoke(extUrl) }
+                            }
                         }
                     },
                     "ScpNativeBridge"
@@ -908,12 +938,13 @@ private fun ReaderWebViewHost(
                             return true
                         }
 
-                        // Keep multi-iteration, ListPages pagination, and fragment sub-routes inside live Original WebView
+                        // Keep multi-iteration, ListPages pagination, interactive /html/, and fragment sub-routes inside live Original WebView
                         if (activeMode == ActiveRenderMode.ORIGINAL &&
                             detected.first == site &&
                             (nextSlug == slug || nextBase == baseSlug ||
                                 nextSlug.contains("/offset/") ||
                                 nextSlug.contains("/p/") ||
+                                nextSlug.contains("/html/") ||
                                 nextSlug.contains("/norender/") ||
                                 nextSlug.contains("/noredirect/") ||
                                 nextSlug.startsWith("fragment:"))
@@ -945,7 +976,7 @@ private fun ReaderWebViewHost(
                     super.onPageStarted(view, startedUrl, favicon)
                     if (!startedUrl.isNullOrBlank() && startedUrl != "about:blank") {
                         onWebErrorChange(null)
-                        failedIframeUrls.clear()
+                        failedIframeErrors.clear()
                         if (activeMode == ActiveRenderMode.ORIGINAL) {
                             val detected = ScpHtmlParser.detectSiteFromUrl(startedUrl, settings)
                             if (detected != null && detected.first == site && !detected.second.startsWith("local--")) {
@@ -977,11 +1008,20 @@ private fun ReaderWebViewHost(
                             )
                         }
                     } else if (view != null && activeMode == ActiveRenderMode.ORIGINAL) {
-                        failedIframeUrls.add(failingUrl)
-                        view.evaluateJavascript(
-                            OriginalWebViewInjector.buildIsolateFailedIframeScript(failingUrl),
-                            null
-                        )
+                        // Ignore aborted redirects, blocked ad trackers, and static assets (images/CSS/JS/fonts)
+                        // so unrelated subresource errors never falsely isolate healthy interactive iframes.
+                        val isAborted = desc.contains("ERR_ABORTED", ignoreCase = true) ||
+                            code == WebViewClient.ERROR_UNKNOWN
+                        if (!isAborted &&
+                            !isBlockedTrackerHost(request?.url?.host) &&
+                            !isLikelyNonHtmlAssetUrl(failingUrl)
+                        ) {
+                            failedIframeErrors[failingUrl] = desc
+                            view.evaluateJavascript(
+                                OriginalWebViewInjector.buildIsolateFailedIframeScript(failingUrl, desc),
+                                null
+                            )
+                        }
                     }
                 }
 
@@ -1013,20 +1053,14 @@ private fun ReaderWebViewHost(
                             lineHeight = settings.lineHeight
                         )
                         view.evaluateJavascript(script, null)
-                        failedIframeUrls.forEach { badIframe ->
+                        failedIframeErrors.forEach { (badIframe, errDesc) ->
                             view.evaluateJavascript(
-                                OriginalWebViewInjector.buildIsolateFailedIframeScript(badIframe),
+                                OriginalWebViewInjector.buildIsolateFailedIframeScript(badIframe, errDesc),
                                 null
                             )
                         }
                         view.postDelayed({
                             view.evaluateJavascript(script, null)
-                            failedIframeUrls.forEach { badIframe ->
-                                view.evaluateJavascript(
-                                    OriginalWebViewInjector.buildIsolateFailedIframeScript(badIframe),
-                                    null
-                                )
-                            }
                         }, 450L)
                     }
                     if (view != null && savedScrollRatio > 0.03f) {
@@ -1086,7 +1120,8 @@ private data class NativeBridgeCallbacks(
     val onOpenComments: () -> Unit,
     val onTagClick: (String) -> Unit,
     val onLivePageMeta: (String, String, Boolean, String, String) -> Unit,
-    val onScrollProgress: (Float) -> Unit
+    val onScrollProgress: (Float) -> Unit,
+    val onOpenExternalUrl: (String) -> Unit
 )
 
 @Composable
