@@ -3,9 +3,12 @@ package com.scponlinedb.android.data.network
 import com.scponlinedb.android.data.importer.FavoriteImporter
 import com.scponlinedb.android.data.model.CatalogEntry
 import com.scponlinedb.android.data.model.OriginBranch
+import com.scponlinedb.android.data.model.ScpArticle
 import com.scponlinedb.android.data.model.SiteRegistry
 import com.scponlinedb.android.data.model.SmartQueryIntent
 import com.scponlinedb.android.ui.catalog.CatalogRangeHelper
+import com.scponlinedb.android.ui.reader.CleanHtmlTemplate
+import com.scponlinedb.android.ui.reader.OriginalWebViewInjector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -382,5 +385,67 @@ class ScpHtmlParserTest {
         assertEquals(3, fromText.size)
         assertEquals("en", fromText[1].site)
         assertEquals("scp-3001", fromText[1].slug)
+
+        val htmlSlugJson = """
+            {
+              "types": [{"type_id": 5, "type_name": "最爱文档"}],
+              "likes": [
+                {"url": "/scp-cn-1990.html", "name": "SCP-CN-1990", "type_id": 5},
+                {"url": "https://scp-wiki-cn.wikidot.com/scp-cn-3000.htm", "name": "众节点永垂不朽", "type_id": 5}
+              ]
+            }
+        """.trimIndent()
+        val fromHtmlSlug = FavoriteImporter.parsePlainText(htmlSlugJson)
+        assertEquals(2, fromHtmlSlug.size)
+        assertEquals("scp-cn-1990", fromHtmlSlug[0].slug)
+        assertEquals("scp-cn-3000", fromHtmlSlug[1].slug)
+    }
+
+    @Test
+    fun `reader scripts guard standalone interactive pages, collapsibles, and popup close controls`() {
+        val enhancement = OriginalWebViewInjector.buildEnhancementScript(
+            isDarkTheme = true,
+            smartDarkAdapt = true,
+            simplifyChrome = true,
+            fontSizeSp = 16,
+            lineHeight = 1.6f
+        )
+        assertTrue(enhancement.contains("isWikidotPage"))
+        assertTrue(enhancement.contains("collapsible-block-link"))
+        assertTrue(enhancement.contains("yui-nav"))
+        assertTrue(enhancement.contains("__scpCloseActivePopups"))
+        assertTrue(enhancement.contains("credit:backmodule"))
+        assertTrue(enhancement.contains(".closest('#u-credit-view"))
+
+        val isolate = OriginalWebViewInjector.buildIsolateFailedIframeScript(
+            failingUrl = "https://scp-wiki-cn.wikidot.com/scp-cn-1990/html/abc1234567890",
+            errorDesc = "ERR_CONNECTION_TIMED_OUT"
+        )
+        assertFalse(isolate.contains("offsetHeight <= 4"))
+        assertFalse(isolate.contains("getComputedStyle(f).display === 'none'"))
+
+        val cleanHtml = CleanHtmlTemplate.render(
+            article = ScpArticle(
+                site = "zh-cn",
+                slug = "scp-173",
+                url = "https://scp-wiki-cn.wikidot.com/scp-173",
+                title = "SCP-173",
+                rating = 100,
+                tags = emptyList(),
+                breadcrumbs = emptyList(),
+                notFound = false,
+                hasComplexCss = false,
+                toc = emptyList(),
+                images = emptyList(),
+                excerpt = "",
+                cleanHtml = "<p>正文</p>",
+                rawHtml = "",
+                fetchedAt = 0L
+            ),
+            isDark = false,
+            fontSizeSp = 16,
+            lineHeight = 1.6f
+        )
+        assertTrue(cleanHtml.contains("__scpCloseActivePopups"))
     }
 }

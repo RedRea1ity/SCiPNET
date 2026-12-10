@@ -341,8 +341,8 @@ fun VaultScreen(
                         Box(modifier = Modifier.padding(14.dp)) {
                             DossierMessageBox(
                                 title = "收藏夹为空",
-                                message = "在阅读任意文档时点击“收藏”，或直接导入叶落纷飞（叶lf）19年版备份数据库（.db / .zip）、JSON 或 SCP 编号清单。",
-                                primaryLabel = "导入收藏（支持叶lf 19版）",
+                                message = "在阅读任意文档时点击“收藏”，或直接导入叶落纷飞（ylf 3.x / 4.x：SCP.db / SCP_name.db）及 info.free.scp 备份数据库（.db / .zip）、JSON 或 SCP 编号清单。",
+                                primaryLabel = "导入收藏（支持叶lf全版本）",
                                 onPrimaryClick = { showImportDialog = true }
                             )
                         }
@@ -433,7 +433,7 @@ fun VaultScreen(
             shape = RoundedCornerShape(6.dp),
             title = {
                 Text(
-                    text = "导入收藏（支持叶lf 19版）",
+                    text = "导入收藏（支持叶lf全版本）",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = palette.inkPrimary
@@ -447,7 +447,7 @@ fun VaultScreen(
                         color = palette.inkPrimary
                     )
                     Text(
-                        text = "• 叶落纷飞（info.free.scp）19年版 SQLite 数据库（.db / .sqlite）与 .zip 备份包\n• SCiPNET / SCP-Flutter / 通用 JSON 收藏备份（.json）\n• XML 配置备份或 SCP 编号/网址纯文本清单（.txt / .csv）",
+                        text = "• 叶落纷飞（ylf 3.x / 4.x：SCP.db / SCP_name.db）及 info.free.scp 备份数据库（.db / .sqlite / .zip）\n• SCiPNET / SCP-Flutter / 通用 JSON 收藏备份（.json）\n• XML 配置备份或 SCP 编号/网址纯文本清单（.txt / .csv）",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.inkSecondary
                     )

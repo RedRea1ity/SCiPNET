@@ -5,7 +5,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -48,6 +51,7 @@ import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.FindInPage
@@ -59,6 +63,7 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -70,6 +75,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -101,6 +108,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewFeature
 import androidx.webkit.WebSettingsCompat
@@ -121,7 +130,35 @@ import com.scponlinedb.android.ui.components.WikidotErrorInfo
 import com.scponlinedb.android.ui.theme.LocalScpPalette
 import com.scponlinedb.android.ui.theme.isDarkThemeResolved
 import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
+
+private enum class JsDialogKind { ALERT, CONFIRM, PROMPT, BEFORE_UNLOAD }
+
+private class JsDialogRequest(
+    val kind: JsDialogKind,
+    val message: String,
+    val defaultValue: String = "",
+    private val jsResult: JsResult? = null,
+    private val jsPromptResult: JsPromptResult? = null
+) {
+    private val consumed = AtomicBoolean(false)
+
+    fun confirm(promptValue: String = "") {
+        if (!consumed.compareAndSet(false, true)) return
+        if (jsPromptResult != null) {
+            jsPromptResult.confirm(promptValue)
+        } else {
+            jsResult?.confirm()
+        }
+    }
+
+    fun cancel() {
+        if (!consumed.compareAndSet(false, true)) return
+        jsPromptResult?.cancel()
+        jsResult?.cancel()
+    }
+}
 
 private val BLOCKED_TRACKER_HOSTS = setOf(
     "stats.g.doubleclick.net",
@@ -190,6 +227,32 @@ fun ReaderScreen(
     var showTocSheet by remember { mutableStateOf(false) }
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
+    var jsDialog by remember { mutableStateOf<JsDialogRequest?>(null) }
+    var jsPromptInput by remember { mutableStateOf("") }
+    var suppressJsDialogs by remember(state.site, state.slug, state.loadVersion) { mutableStateOf(false) }
+    var popupWebView by remember { mutableStateOf<WebView?>(null) }
+    var popupTitle by remember { mutableStateOf("交互窗口") }
+    var popupUrl by remember { mutableStateOf("") }
+
+    fun closePopupWindow() {
+        popupWebView?.let { pwv ->
+            pwv.stopLoading()
+            pwv.destroy()
+        }
+        popupWebView = null
+        popupTitle = "交互窗口"
+        popupUrl = ""
+    }
+
+    fun requestJsDialog(req: JsDialogRequest) {
+        if (suppressJsDialogs) {
+            req.cancel()
+            return
+        }
+        jsDialog?.cancel()
+        jsPromptInput = req.defaultValue
+        jsDialog = req
+    }
 
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage ?: return@LaunchedEffect
@@ -199,13 +262,39 @@ fun ReaderScreen(
 
     BackHandler {
         val wv = webViewRef
-        if (showFindBar) {
-            showFindBar = false
-            wv?.clearMatches()
-        } else if (webError == null && state.activeMode == ActiveRenderMode.ORIGINAL && wv != null && wv.canGoBack()) {
-            wv.goBack()
-        } else {
-            onNavigateBack()
+        val activeJs = jsDialog
+        val activePopup = popupWebView
+        when {
+            activeJs != null -> {
+                activeJs.cancel()
+                jsDialog = null
+            }
+            activePopup != null -> {
+                if (activePopup.canGoBack()) {
+                    activePopup.goBack()
+                } else {
+                    closePopupWindow()
+                }
+            }
+            showFindBar -> {
+                showFindBar = false
+                wv?.clearMatches()
+            }
+            webError == null && wv != null -> {
+                wv.evaluateJavascript(
+                    "(function(){try{return !!(window.__scpCloseActivePopups && window.__scpCloseActivePopups());}catch(_){return false;}})()"
+                ) { raw ->
+                    val closed = raw?.trim()?.trim('"')?.equals("true", ignoreCase = true) == true
+                    if (!closed) {
+                        if (state.activeMode == ActiveRenderMode.ORIGINAL && wv.canGoBack()) {
+                            wv.goBack()
+                        } else {
+                            onNavigateBack()
+                        }
+                    }
+                }
+            }
+            else -> onNavigateBack()
         }
     }
 
@@ -532,6 +621,30 @@ fun ReaderScreen(
                                 runCatching {
                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(extUrl)))
                                 }
+                            },
+                            onShowJsDialog = { req -> requestJsDialog(req) },
+                            onResetJsSuppression = {
+                                suppressJsDialogs = false
+                                jsDialog?.cancel()
+                                jsDialog = null
+                            },
+                            onOpenPopupWebView = { childWv, initialUrl ->
+                                closePopupWindow()
+                                popupTitle = "交互窗口"
+                                popupUrl = initialUrl
+                                popupWebView = childWv
+                            },
+                            onUpdatePopupMeta = { title, curUrl ->
+                                if (title.isNotBlank()) popupTitle = title
+                                if (curUrl.isNotBlank()) popupUrl = curUrl
+                            },
+                            onClosePopupWebView = { targetWv ->
+                                if (targetWv == null || targetWv === popupWebView) {
+                                    closePopupWindow()
+                                } else {
+                                    targetWv.stopLoading()
+                                    targetWv.destroy()
+                                }
                             }
                         )
 
@@ -673,6 +786,193 @@ fun ReaderScreen(
             )
         }
     }
+
+    val activeJsDialog = jsDialog
+    if (activeJsDialog != null) {
+        AlertDialog(
+            onDismissRequest = {
+                activeJsDialog.cancel()
+                jsDialog = null
+            },
+            containerColor = palette.bgSurface,
+            shape = RoundedCornerShape(6.dp),
+            title = {
+                Text(
+                    text = when (activeJsDialog.kind) {
+                        JsDialogKind.ALERT -> "页面提示"
+                        JsDialogKind.CONFIRM -> "页面确认"
+                        JsDialogKind.PROMPT -> "页面输入"
+                        JsDialogKind.BEFORE_UNLOAD -> "离开确认"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.inkPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (activeJsDialog.message.isNotBlank()) {
+                        Text(
+                            text = activeJsDialog.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.inkPrimary
+                        )
+                    }
+                    if (activeJsDialog.kind == JsDialogKind.PROMPT) {
+                        OutlinedTextField(
+                            value = jsPromptInput,
+                            onValueChange = { jsPromptInput = it },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = palette.crimson,
+                                unfocusedBorderColor = palette.border,
+                                focusedContainerColor = palette.bgInput,
+                                unfocusedContainerColor = palette.bgInput,
+                                focusedTextColor = palette.inkPrimary,
+                                unfocusedTextColor = palette.inkPrimary
+                            ),
+                            shape = RoundedCornerShape(4.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = {
+                            suppressJsDialogs = true
+                            activeJsDialog.cancel()
+                            jsDialog = null
+                        }
+                    ) {
+                        Text("屏蔽本页弹窗", color = palette.inkMuted)
+                    }
+                    if (activeJsDialog.kind != JsDialogKind.ALERT) {
+                        TextButton(
+                            onClick = {
+                                activeJsDialog.cancel()
+                                jsDialog = null
+                            }
+                        ) {
+                            Text("取消", color = palette.inkSecondary)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            activeJsDialog.confirm(jsPromptInput)
+                            jsDialog = null
+                        },
+                        shape = RoundedCornerShape(4.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.crimson)
+                    ) {
+                        Text("确定")
+                    }
+                }
+            }
+        )
+    }
+
+    val activePopupWebView = popupWebView
+    if (activePopupWebView != null) {
+        Dialog(
+            onDismissRequest = { closePopupWindow() },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            BackHandler {
+                if (activePopupWebView.canGoBack()) {
+                    activePopupWebView.goBack()
+                } else {
+                    closePopupWindow()
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(palette.bgApp)
+                    .statusBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.bgSurface)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(start = 6.dp)) {
+                        Text(
+                            text = popupTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = palette.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (popupUrl.isNotBlank()) {
+                            Text(
+                                text = popupUrl,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    CompactIconAction(
+                        icon = Icons.Default.Refresh,
+                        contentDescription = "刷新弹窗",
+                        tint = palette.inkSecondary,
+                        onClick = { activePopupWebView.reload() }
+                    )
+                    CompactIconAction(
+                        icon = Icons.Default.Public,
+                        contentDescription = "浏览器打开",
+                        tint = palette.inkSecondary,
+                        onClick = {
+                            val target = activePopupWebView.url ?: popupUrl
+                            if (target.startsWith("http://", ignoreCase = true) ||
+                                target.startsWith("https://", ignoreCase = true)
+                            ) {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                                }
+                            }
+                        }
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(palette.crimson)
+                            .clickable { closePopupWindow() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "关闭交互窗口",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "关闭",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                }
+                HorizontalDivider(color = palette.border)
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { activePopupWebView }
+                )
+            }
+        }
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -699,7 +999,12 @@ private fun ReaderWebViewHost(
     onTagClick: (String) -> Unit,
     onLivePageMeta: (String, String, Boolean, String, String) -> Unit,
     onScrollProgress: (Float) -> Unit,
-    onOpenExternalUrl: (String) -> Unit
+    onOpenExternalUrl: (String) -> Unit,
+    onShowJsDialog: (JsDialogRequest) -> Unit,
+    onResetJsSuppression: () -> Unit,
+    onOpenPopupWebView: (WebView, String) -> Unit,
+    onUpdatePopupMeta: (String, String) -> Unit,
+    onClosePopupWebView: (WebView?) -> Unit
 ) {
     val palette = LocalScpPalette.current
     val lastRenderKey = remember { mutableStateOf("") }
@@ -713,7 +1018,12 @@ private fun ReaderWebViewHost(
         onTagClick = onTagClick,
         onLivePageMeta = onLivePageMeta,
         onScrollProgress = onScrollProgress,
-        onOpenExternalUrl = onOpenExternalUrl
+        onOpenExternalUrl = onOpenExternalUrl,
+        onShowJsDialog = onShowJsDialog,
+        onResetJsSuppression = onResetJsSuppression,
+        onOpenPopupWebView = onOpenPopupWebView,
+        onUpdatePopupMeta = onUpdatePopupMeta,
+        onClosePopupWebView = onClosePopupWebView
     )
 
     val renderKey = when (activeMode) {
@@ -725,6 +1035,8 @@ private fun ReaderWebViewHost(
 
     DisposableEffect(Unit) {
         onDispose {
+            bridgeHolder.value?.onResetJsSuppression?.invoke()
+            bridgeHolder.value?.onClosePopupWebView?.invoke(null)
             createdWebView?.apply {
                 stopLoading()
                 removeJavascriptInterface("ScpNativeBridge")
@@ -784,6 +1096,7 @@ private fun ReaderWebViewHost(
                     this.settings.userAgentString = ScpApiClient.USER_AGENT
                     this.settings.mediaPlaybackRequiresUserGesture = false
                     this.settings.javaScriptCanOpenWindowsAutomatically = true
+                    this.settings.setSupportMultipleWindows(true)
                     // 关闭 WebView 自带的算法压暗与旧版 ForceDark：深色适配由动态 CSS 注入层统一处理，
                     // 避免系统强制反色导致图片变黑/隐身或复杂主题配色走形。
                     if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
@@ -859,6 +1172,208 @@ private fun ReaderWebViewHost(
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                         onProgressChanged(newProgress)
+                    }
+
+                    override fun onJsAlert(
+                        view: WebView?,
+                        url: String?,
+                        message: String?,
+                        result: JsResult?
+                    ): Boolean {
+                        bridgeHolder.value?.onShowJsDialog?.invoke(
+                            JsDialogRequest(
+                                kind = JsDialogKind.ALERT,
+                                message = message.orEmpty(),
+                                jsResult = result
+                            )
+                        ) ?: result?.cancel()
+                        return true
+                    }
+
+                    override fun onJsConfirm(
+                        view: WebView?,
+                        url: String?,
+                        message: String?,
+                        result: JsResult?
+                    ): Boolean {
+                        bridgeHolder.value?.onShowJsDialog?.invoke(
+                            JsDialogRequest(
+                                kind = JsDialogKind.CONFIRM,
+                                message = message.orEmpty(),
+                                jsResult = result
+                            )
+                        ) ?: result?.cancel()
+                        return true
+                    }
+
+                    override fun onJsPrompt(
+                        view: WebView?,
+                        url: String?,
+                        message: String?,
+                        defaultValue: String?,
+                        result: JsPromptResult?
+                    ): Boolean {
+                        bridgeHolder.value?.onShowJsDialog?.invoke(
+                            JsDialogRequest(
+                                kind = JsDialogKind.PROMPT,
+                                message = message.orEmpty(),
+                                defaultValue = defaultValue.orEmpty(),
+                                jsPromptResult = result
+                            )
+                        ) ?: result?.cancel()
+                        return true
+                    }
+
+                    override fun onJsBeforeUnload(
+                        view: WebView?,
+                        url: String?,
+                        message: String?,
+                        result: JsResult?
+                    ): Boolean {
+                        bridgeHolder.value?.onShowJsDialog?.invoke(
+                            JsDialogRequest(
+                                kind = JsDialogKind.BEFORE_UNLOAD,
+                                message = message.orEmpty().ifBlank { "页面请求确认离开当前视图。" },
+                                jsResult = result
+                            )
+                        ) ?: result?.confirm()
+                        return true
+                    }
+
+                    override fun onGeolocationPermissionsShowPrompt(
+                        origin: String?,
+                        callback: GeolocationPermissions.Callback?
+                    ) {
+                        callback?.invoke(origin, false, false)
+                    }
+
+                    override fun onCreateWindow(
+                        view: WebView?,
+                        isDialog: Boolean,
+                        isUserGesture: Boolean,
+                        resultMsg: android.os.Message?
+                    ): Boolean {
+                        val parentCtx = view?.context ?: return false
+                        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                        lateinit var childWebView: WebView
+                        childWebView = WebView(parentCtx).apply {
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            setBackgroundColor(palette.bgApp.toArgb())
+                            this.settings.javaScriptEnabled = true
+                            this.settings.domStorageEnabled = true
+                            this.settings.databaseEnabled = true
+                            this.settings.loadsImagesAutomatically = true
+                            this.settings.blockNetworkImage = false
+                            this.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            this.settings.userAgentString = ScpApiClient.USER_AGENT
+                            this.settings.javaScriptCanOpenWindowsAutomatically = true
+                            this.settings.setSupportMultipleWindows(true)
+                            if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                                WebSettingsCompat.setAlgorithmicDarkeningAllowed(this.settings, false)
+                            }
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onReceivedTitle(v: WebView?, title: String?) {
+                                    bridgeHolder.value?.onUpdatePopupMeta?.invoke(title.orEmpty(), v?.url.orEmpty())
+                                }
+
+                                override fun onCloseWindow(window: WebView?) {
+                                    bridgeHolder.value?.onClosePopupWebView?.invoke(childWebView)
+                                }
+
+                                override fun onJsAlert(v: WebView?, u: String?, m: String?, r: JsResult?): Boolean {
+                                    bridgeHolder.value?.onShowJsDialog?.invoke(
+                                        JsDialogRequest(JsDialogKind.ALERT, m.orEmpty(), jsResult = r)
+                                    ) ?: r?.cancel()
+                                    return true
+                                }
+
+                                override fun onJsConfirm(v: WebView?, u: String?, m: String?, r: JsResult?): Boolean {
+                                    bridgeHolder.value?.onShowJsDialog?.invoke(
+                                        JsDialogRequest(JsDialogKind.CONFIRM, m.orEmpty(), jsResult = r)
+                                    ) ?: r?.cancel()
+                                    return true
+                                }
+
+                                override fun onJsPrompt(
+                                    v: WebView?,
+                                    u: String?,
+                                    m: String?,
+                                    d: String?,
+                                    r: JsPromptResult?
+                                ): Boolean {
+                                    bridgeHolder.value?.onShowJsDialog?.invoke(
+                                        JsDialogRequest(JsDialogKind.PROMPT, m.orEmpty(), d.orEmpty(), jsPromptResult = r)
+                                    ) ?: r?.cancel()
+                                    return true
+                                }
+
+                                override fun onGeolocationPermissionsShowPrompt(
+                                    origin: String?,
+                                    callback: GeolocationPermissions.Callback?
+                                ) {
+                                    callback?.invoke(origin, false, false)
+                                }
+                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldInterceptRequest(
+                                    v: WebView?,
+                                    req: WebResourceRequest?
+                                ): WebResourceResponse? {
+                                    val reqUri = req?.url ?: return null
+                                    if (isBlockedTrackerHost(reqUri.host)) {
+                                        return WebResourceResponse("application/javascript", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                                    }
+                                    return super.shouldInterceptRequest(v, req)
+                                }
+
+                                override fun shouldOverrideUrlLoading(
+                                    v: WebView?,
+                                    req: WebResourceRequest?
+                                ): Boolean {
+                                    val targetUrl = req?.url?.toString() ?: return false
+                                    if (targetUrl.startsWith("javascript:", ignoreCase = true)) return false
+                                    if (req?.isForMainFrame == false) return false
+                                    val detected = ScpHtmlParser.detectSiteFromUrl(targetUrl, settings)
+                                    if (!isDialog && detected != null) {
+                                        val nextSlug = detected.second
+                                        val isInteractiveSub = nextSlug.startsWith("local--") ||
+                                            nextSlug.contains("/offset/") ||
+                                            nextSlug.contains("/html/") ||
+                                            nextSlug.contains("/p/") ||
+                                            nextSlug.startsWith("fragment:")
+                                        if (!isInteractiveSub) {
+                                            bridgeHolder.value?.onClosePopupWebView?.invoke(childWebView)
+                                            bridgeHolder.value?.onOpenInternalArticle?.invoke(detected.first, nextSlug)
+                                            return true
+                                        }
+                                    }
+                                    return false
+                                }
+
+                                override fun onPageStarted(v: WebView?, u: String?, fav: Bitmap?) {
+                                    super.onPageStarted(v, u, fav)
+                                    if (!u.isNullOrBlank() && u != "about:blank") {
+                                        bridgeHolder.value?.onUpdatePopupMeta?.invoke(v?.title.orEmpty(), u)
+                                    }
+                                }
+
+                                override fun onPageFinished(v: WebView?, u: String?) {
+                                    super.onPageFinished(v, u)
+                                    if (!u.isNullOrBlank() && u != "about:blank") {
+                                        bridgeHolder.value?.onUpdatePopupMeta?.invoke(v?.title.orEmpty(), u)
+                                    }
+                                }
+                            }
+                        }
+                        bridgeHolder.value?.onOpenPopupWebView?.invoke(childWebView, "")
+                        transport.webView = childWebView
+                        resultMsg.sendToTarget()
+                        return true
+                    }
+
+                    override fun onCloseWindow(window: WebView?) {
+                        bridgeHolder.value?.onClosePopupWebView?.invoke(window)
                     }
                 }
             }
@@ -977,6 +1492,7 @@ private fun ReaderWebViewHost(
                     if (!startedUrl.isNullOrBlank() && startedUrl != "about:blank") {
                         onWebErrorChange(null)
                         failedIframeErrors.clear()
+                        bridgeHolder.value?.onResetJsSuppression?.invoke()
                         if (activeMode == ActiveRenderMode.ORIGINAL) {
                             val detected = ScpHtmlParser.detectSiteFromUrl(startedUrl, settings)
                             if (detected != null && detected.first == site && !detected.second.startsWith("local--")) {
@@ -1121,7 +1637,12 @@ private data class NativeBridgeCallbacks(
     val onTagClick: (String) -> Unit,
     val onLivePageMeta: (String, String, Boolean, String, String) -> Unit,
     val onScrollProgress: (Float) -> Unit,
-    val onOpenExternalUrl: (String) -> Unit
+    val onOpenExternalUrl: (String) -> Unit,
+    val onShowJsDialog: (JsDialogRequest) -> Unit,
+    val onResetJsSuppression: () -> Unit,
+    val onOpenPopupWebView: (WebView, String) -> Unit,
+    val onUpdatePopupMeta: (String, String) -> Unit,
+    val onClosePopupWebView: (WebView?) -> Unit
 )
 
 @Composable

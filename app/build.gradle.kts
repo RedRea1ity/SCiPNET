@@ -26,8 +26,8 @@ android {
         applicationId = "com.scponlinedb.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.6-hotfix"
+        versionCode = 10
+        versionName = "1.0.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

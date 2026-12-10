@@ -670,6 +670,14 @@ object CleanHtmlTemplate {
     activeFnTargetId = null;
   }
 
+  window.__scpCloseActivePopups = function() {
+    if (fnPopover && fnPopover.classList.contains('visible')) {
+      closeFootnotePopover();
+      return true;
+    }
+    return false;
+  };
+
   function showFootnotePopover(triggerEl, label, htmlContent, targetId) {
     if (!fnPopover || !fnBody) return;
     if (activeFnTrigger === triggerEl && fnPopover.classList.contains('visible')) {

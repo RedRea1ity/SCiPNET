@@ -22,8 +22,68 @@ object OriginalWebViewInjector {
         return """
             (function() {
               try {
-                // Normalize viewport to prevent Android WebView overview zoom-out right-edge blank strips
+                var isWikidotPage = !!(
+                  document.getElementById('page-content') ||
+                  document.getElementById('container-wrap') ||
+                  document.getElementById('main-content')
+                );
+
+                function bindScrollAndMeta(alreadyDark) {
+                  if (window.ScpNativeBridge && window.ScpNativeBridge.onPageMeta) {
+                    var titleEl = document.querySelector('#page-title');
+                    var title = titleEl ? titleEl.textContent.trim() : document.title.replace(/\s*-\s*SCP.*$/i, '').trim();
+                    var rateEl = document.querySelector('.page-rate-widget-box .number, .rate-points .number, .creditRate .number');
+                    var rating = '';
+                    if (rateEl) {
+                      var rm = rateEl.textContent.match(/[+-]?\d+/);
+                      if (rm) rating = rm[0];
+                    }
+                    var discussBtn = document.querySelector('#discuss-button, a[href*="/forum/t-"]');
+                    var discussUrl = '';
+                    var discussCount = '';
+                    if (discussBtn) {
+                      var dh = discussBtn.getAttribute('href') || '';
+                      if (dh && dh.indexOf('/forum/t-') >= 0) {
+                        try { discussUrl = new URL(dh, window.location.href).href; } catch (_) { discussUrl = dh; }
+                      }
+                      var dm = (discussBtn.textContent || '').match(/\((\d+)\)/);
+                      if (dm) discussCount = dm[1];
+                    }
+                    window.ScpNativeBridge.onPageMeta(title || '', rating, !!alreadyDark, discussUrl, discussCount);
+                  }
+
+                  if (!window.__scpScrollBound) {
+                    window.__scpScrollBound = true;
+                    var scrollTimer = null;
+                    window.addEventListener('scroll', function() {
+                      if (scrollTimer) clearTimeout(scrollTimer);
+                      scrollTimer = setTimeout(function() {
+                        var y = window.scrollY || document.documentElement.scrollTop || 0;
+                        var maxY = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+                        var ratio = Math.max(0, Math.min(1, y / maxY));
+                        if (window.ScpNativeBridge && window.ScpNativeBridge.onScrollProgress) {
+                          window.ScpNativeBridge.onScrollProgress(ratio);
+                        }
+                      }, 450);
+                    }, { passive: true });
+                  }
+                }
+
                 var vp = document.querySelector('meta[name="viewport"]');
+                if (!isWikidotPage) {
+                  // Standalone interactive HTML pages (/local--files/*.html, external interactive pages):
+                  // do not force Wikidot chrome/background overrides; only ensure viewport if absent + bridge meta/scroll.
+                  if (!vp) {
+                    vp = document.createElement('meta');
+                    vp.name = 'viewport';
+                    vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0';
+                    (document.head || document.documentElement).appendChild(vp);
+                  }
+                  bindScrollAndMeta(false);
+                  return;
+                }
+
+                // Normalize viewport to prevent Android WebView overview zoom-out right-edge blank strips
                 if (!vp) {
                   vp = document.createElement('meta');
                   vp.name = 'viewport';
@@ -189,6 +249,76 @@ object OriginalWebViewInjector {
                   '}' +
                   '#page-content .list-pages-box {' +
                   '  clear: both;' +
+                  '}' +
+                  '#main-content .page-tags a {' +
+                  '  margin-right: 6px;' +
+                  '  display: inline-block;' +
+                  '}' +
+                  '.collapsible-block-link {' +
+                  '  cursor: pointer;' +
+                  '}' +
+                  'iframe[src*="credit:backmodule"], iframe[src*="credit%3abackmodule"] {' +
+                  '  pointer-events: none !important;' +
+                  '  opacity: 0 !important;' +
+                  '}' +
+                  '#u-credit-view .fader, #u-credit-otherwise .fader {' +
+                  '  pointer-events: auto !important;' +
+                  '  cursor: pointer !important;' +
+                  '}' +
+                  '#u-credit-view .modalcontainer, #u-credit-otherwise .modalcontainer {' +
+                  '  max-width: calc(100vw - 24px) !important;' +
+                  '  max-height: 82vh !important;' +
+                  '  height: auto !important;' +
+                  '  pointer-events: none !important;' +
+                  '}' +
+                  '#u-credit-view .modalbox, #u-credit-otherwise .modalbox {' +
+                  '  position: relative !important;' +
+                  '  width: 100% !important;' +
+                  '  max-height: 80vh !important;' +
+                  '  overflow-y: auto !important;' +
+                  '  pointer-events: auto !important;' +
+                  '  box-sizing: border-box !important;' +
+                  '}' +
+                  '#odialog-container .owindow, .owindow {' +
+                  '  max-width: calc(100vw - 20px) !important;' +
+                  '  width: auto !important;' +
+                  '  min-width: min(280px, calc(100vw - 24px)) !important;' +
+                  '  left: 50% !important;' +
+                  '  transform: translateX(-50%) !important;' +
+                  '  max-height: 84vh !important;' +
+                  '  overflow-y: auto !important;' +
+                  '  box-sizing: border-box !important;' +
+                  '}' +
+                  '.scp-native-modal-close {' +
+                  '  position: absolute !important;' +
+                  '  top: 8px !important;' +
+                  '  right: 8px !important;' +
+                  '  z-index: 9999 !important;' +
+                  '  width: 32px !important;' +
+                  '  height: 32px !important;' +
+                  '  line-height: 28px !important;' +
+                  '  text-align: center !important;' +
+                  '  padding: 0 !important;' +
+                  '  border-radius: 4px !important;' +
+                  '  border: 1px solid #9E1420 !important;' +
+                  '  background: rgba(158, 20, 32, 0.92) !important;' +
+                  '  color: #FFFFFF !important;' +
+                  '  font-size: 18px !important;' +
+                  '  font-weight: 700 !important;' +
+                  '  cursor: pointer !important;' +
+                  '  box-shadow: 0 2px 6px rgba(0,0,0,0.28) !important;' +
+                  '}' +
+                  '.scp-native-modal-back {' +
+                  '  display: inline-block !important;' +
+                  '  margin: 6px auto 2px !important;' +
+                  '  padding: 5px 14px !important;' +
+                  '  border-radius: 4px !important;' +
+                  '  border: 1px solid #9E1420 !important;' +
+                  '  background: #9E1420 !important;' +
+                  '  color: #FFFFFF !important;' +
+                  '  font-size: 12px !important;' +
+                  '  font-weight: 600 !important;' +
+                  '  cursor: pointer !important;' +
                   '}'
                 );
 
@@ -479,21 +609,339 @@ object OriginalWebViewInjector {
 
                 repairImages(document);
 
-                if (!window.__scpMutationBound) {
-                  window.__scpMutationBound = true;
-                  var mutTimer = null;
-                  var mainHost = document.getElementById('main-content') || document.body;
-                  if (mainHost && typeof MutationObserver !== 'undefined') {
-                    var mo = new MutationObserver(function() {
-                      if (mutTimer) clearTimeout(mutTimer);
-                      mutTimer = setTimeout(function() {
-                        repairImages(mainHost);
-                        applyDarkDomAdaptation();
-                      }, 180);
-                    });
-                    mo.observe(mainHost, { childList: true, subtree: true });
-                  }
-                }
+                    if (!window.__scpIsHelperIframeSrc) {
+                      window.__scpIsHelperIframeSrc = function(src) {
+                        var ls = (src || '').toLowerCase();
+                        return ls.indexOf('styleframe') >= 0 ||
+                          ls.indexOf('interwiki') >= 0 ||
+                          ls.indexOf('credit%3abackmodule') >= 0 ||
+                          ls.indexOf('credit:backmodule') >= 0 ||
+                          ls.indexOf('iframe-resize') >= 0 ||
+                          ls.indexOf('wd-adunit') >= 0 ||
+                          ls.indexOf('nitropay') >= 0;
+                      };
+                    }
+
+                    function hydrateRevealedIframes(container) {
+                      if (!container || !container.querySelectorAll) return;
+                      var iframes = container.querySelectorAll('iframe');
+                      for (var i = 0; i < iframes.length; i++) {
+                        (function(f) {
+                          var rawSrc = f.getAttribute('src') || '';
+                          if (!rawSrc || window.__scpIsHelperIframeSrc(rawSrc)) return;
+                          if (!f.__scpErrCard || f.__scpErrCard.style.display === 'none') {
+                            f.style.removeProperty('display');
+                          }
+                          setTimeout(function() {
+                            if (f.offsetParent === null) return;
+                            var h = f.getBoundingClientRect().height || 0;
+                            if (h < 40) {
+                              f.style.minHeight = '220px';
+                              if (!f.getAttribute('data-scp-revealed-reload')) {
+                                f.setAttribute('data-scp-revealed-reload', '1');
+                                var curSrc = f.getAttribute('src');
+                                if (curSrc) f.setAttribute('src', curSrc);
+                              }
+                            }
+                          }, 180);
+                        })(iframes[i]);
+                      }
+                    }
+                    window.__scpHydrateRevealedIframes = hydrateRevealedIframes;
+
+                    function closeTargetModal() {
+                      var sy = window.scrollY || document.documentElement.scrollTop || 0;
+                      try {
+                        window.location.replace('#_scp_closed');
+                      } catch (_) {}
+                      if (document.querySelector('#u-credit-view:target, #u-credit-otherwise:target, :target')) {
+                        try { window.location.hash = '_scp_closed'; } catch (_) {}
+                      }
+                      window.scrollTo(0, sy);
+                      if (typeof requestAnimationFrame === 'function') {
+                        requestAnimationFrame(function() { window.scrollTo(0, sy); });
+                      }
+                    }
+
+                    function closeOwindows() {
+                      try {
+                        if (window.OZONE && window.OZONE.dialog && typeof window.OZONE.dialog.cleanAll === 'function') {
+                          window.OZONE.dialog.cleanAll();
+                        }
+                      } catch (_) {}
+                      var wins = document.querySelectorAll('#odialog-container .owindow, .owindow, .odialog-shader');
+                      for (var i = 0; i < wins.length; i++) {
+                        wins[i].style.display = 'none';
+                      }
+                    }
+
+                    function ensureCloseButton(host, onClose) {
+                      if (!host || host.querySelector(':scope > .scp-native-modal-close')) return;
+                      var cs = window.getComputedStyle(host);
+                      if (cs.position === 'static') {
+                        host.style.position = 'relative';
+                      }
+                      var btn = document.createElement('button');
+                      btn.type = 'button';
+                      btn.className = 'scp-native-modal-close';
+                      btn.setAttribute('aria-label', '关闭弹窗');
+                      btn.textContent = '×';
+                      btn.addEventListener('click', function(ev) {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        onClose();
+                      });
+                      host.appendChild(btn);
+                    }
+
+                    function patchCreditModals() {
+                      var modals = document.querySelectorAll('#u-credit-view, #u-credit-otherwise');
+                      for (var i = 0; i < modals.length; i++) {
+                        (function(modal) {
+                          if (!modal.__scpCreditCloseBound) {
+                            modal.__scpCreditCloseBound = true;
+                            modal.addEventListener('click', function(ev) {
+                              if (ev.target === modal ||
+                                  (ev.target.classList && (ev.target.classList.contains('fader') || ev.target.classList.contains('modalcontainer')))) {
+                                ev.preventDefault();
+                                closeTargetModal();
+                              }
+                            });
+                          }
+                          var fader = modal.querySelector('.fader');
+                          if (fader && !fader.__scpFaderBound) {
+                            fader.__scpFaderBound = true;
+                            fader.addEventListener('click', function(ev) {
+                              ev.preventDefault();
+                              closeTargetModal();
+                            });
+                          }
+                          var box = modal.querySelector('.modalbox');
+                          if (box) {
+                            ensureCloseButton(box, closeTargetModal);
+                          }
+                          var backWrap = modal.querySelector('.credit-back');
+                          if (backWrap &&
+                              backWrap.querySelector('iframe[src*="credit:backmodule"], iframe[src*="credit%3abackmodule"]') &&
+                              !backWrap.querySelector('.scp-native-modal-back')) {
+                            var backBtn = document.createElement('button');
+                            backBtn.type = 'button';
+                            backBtn.className = 'scp-native-modal-back';
+                            backBtn.textContent = '返回';
+                            backBtn.addEventListener('click', function(ev) {
+                              ev.preventDefault();
+                              ev.stopPropagation();
+                              closeTargetModal();
+                            });
+                            backWrap.appendChild(backBtn);
+                          }
+                        })(modals[i]);
+                      }
+                    }
+
+                    function patchOwindows() {
+                      var shaders = document.querySelectorAll('.odialog-shader');
+                      for (var i = 0; i < shaders.length; i++) {
+                        if (!shaders[i].__scpShaderBound) {
+                          shaders[i].__scpShaderBound = true;
+                          shaders[i].addEventListener('click', function(ev) {
+                            ev.preventDefault();
+                            closeOwindows();
+                          });
+                        }
+                      }
+                      var wins = document.querySelectorAll('#odialog-container .owindow, .owindow');
+                      for (var j = 0; j < wins.length; j++) {
+                        if (window.getComputedStyle(wins[j]).display !== 'none') {
+                          ensureCloseButton(wins[j], closeOwindows);
+                        }
+                      }
+                    }
+
+                    function patchActiveTargetOverlay() {
+                      var targetEl = document.querySelector(':target');
+                      if (!targetEl) return;
+                      if (targetEl.id === 'u-credit-view' || targetEl.id === 'u-credit-otherwise') return;
+                      var cs = window.getComputedStyle(targetEl);
+                      if (cs.position !== 'fixed' || cs.display === 'none') return;
+                      if (!targetEl.__scpTargetOverlayBound) {
+                        targetEl.__scpTargetOverlayBound = true;
+                        targetEl.addEventListener('click', function(ev) {
+                          if (ev.target === targetEl) {
+                            ev.preventDefault();
+                            closeTargetModal();
+                          }
+                        });
+                      }
+                      var innerBox = targetEl.querySelector('.modalbox, .content-panel, .blockquote, > div') || targetEl;
+                      ensureCloseButton(innerBox, closeTargetModal);
+                    }
+
+                    function installPopupCloseResilience() {
+                      patchCreditModals();
+                      patchOwindows();
+                      patchActiveTargetOverlay();
+
+                      window.__scpCloseActivePopups = function() {
+                        // 1. Visible Wikidot .owindow / #odialog-container modal
+                        var visibleOwins = document.querySelectorAll('#odialog-container .owindow, .owindow');
+                        for (var i = 0; i < visibleOwins.length; i++) {
+                          if (window.getComputedStyle(visibleOwins[i]).display !== 'none') {
+                            closeOwindows();
+                            return true;
+                          }
+                        }
+                        // 2. Active #u-credit-view:target / #u-credit-otherwise:target / fixed :target modal
+                        var activeTarget = document.querySelector(':target');
+                        if (activeTarget) {
+                          var tcs = window.getComputedStyle(activeTarget);
+                          if (activeTarget.id === 'u-credit-view' ||
+                              activeTarget.id === 'u-credit-otherwise' ||
+                              (tcs.position === 'fixed' && tcs.display !== 'none')) {
+                            closeTargetModal();
+                            return true;
+                          }
+                        }
+                        // 3. Visible .hovertip
+                        var tips = document.querySelectorAll('.hovertip');
+                        for (var j = 0; j < tips.length; j++) {
+                          var hcs = window.getComputedStyle(tips[j]);
+                          if (hcs.display !== 'none' && hcs.visibility !== 'hidden' && parseFloat(hcs.opacity || '1') > 0.05) {
+                            tips[j].style.display = 'none';
+                            return true;
+                          }
+                        }
+                        // 4. Full-screen position:fixed overlay inside #page-content
+                        var vw = window.innerWidth || document.documentElement.clientWidth || 360;
+                        var vh = window.innerHeight || document.documentElement.clientHeight || 640;
+                        var fixedNodes = document.querySelectorAll('#page-content *');
+                        for (var k = 0; k < fixedNodes.length; k++) {
+                          var fn = fixedNodes[k];
+                          var fcs = window.getComputedStyle(fn);
+                          if (fcs.position === 'fixed' && fcs.display !== 'none' && parseFloat(fcs.opacity || '1') > 0.05) {
+                            var r = fn.getBoundingClientRect();
+                            if (r.width >= vw * 0.65 && r.height >= vh * 0.65) {
+                              fn.style.setProperty('display', 'none', 'important');
+                              return true;
+                            }
+                          }
+                        }
+                        return false;
+                      };
+
+                      if (!window.__scpPopupListenersBound) {
+                        window.__scpPopupListenersBound = true;
+                        window.addEventListener('hashchange', function() {
+                          patchCreditModals();
+                          patchActiveTargetOverlay();
+                        });
+                      }
+                    }
+
+                    function installWikidotInteractionFallback() {
+                      if (!window.WIKIDOT) window.WIKIDOT = {};
+                      if (!window.WIKIDOT.page) window.WIKIDOT.page = {};
+                      if (!window.WIKIDOT.page.utils) window.WIKIDOT.page.utils = {};
+                      if (typeof window.WIKIDOT.page.utils.scrollToReference !== 'function') {
+                        window.WIKIDOT.page.utils.scrollToReference = function(id) {
+                          var target = id ? document.getElementById(id) : null;
+                          if (target && target.scrollIntoView) {
+                            target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          }
+                        };
+                      }
+
+                      if (window.__scpInteractFallbackBound) return;
+                      window.__scpInteractFallbackBound = true;
+
+                      document.addEventListener('click', function(e) {
+                        var link = e.target && e.target.closest ? e.target.closest('.collapsible-block-link') : null;
+                        if (link) {
+                          var block = link.closest('.collapsible-block');
+                          if (block) {
+                            var folded = block.querySelector(':scope > .collapsible-block-folded');
+                            var unfolded = block.querySelector(':scope > .collapsible-block-unfolded');
+                            if (folded && unfolded) {
+                              var wasHidden = window.getComputedStyle(unfolded).display === 'none';
+                              setTimeout(function() {
+                                var stillHidden = window.getComputedStyle(unfolded).display === 'none';
+                                if (stillHidden === wasHidden) {
+                                  folded.style.display = wasHidden ? 'none' : 'block';
+                                  unfolded.style.display = wasHidden ? 'block' : 'none';
+                                }
+                                if (window.getComputedStyle(unfolded).display !== 'none') {
+                                  hydrateRevealedIframes(unfolded);
+                                }
+                              }, 60);
+                            }
+                          }
+                          return;
+                        }
+
+                        var tabLink = e.target && e.target.closest ? e.target.closest('.yui-nav > li > a') : null;
+                        if (tabLink) {
+                          var li = tabLink.parentElement;
+                          var navset = li ? li.closest('.yui-navset') : null;
+                          if (li && navset) {
+                            var wasSelected = li.classList.contains('selected');
+                            setTimeout(function() {
+                              var lis = Array.prototype.slice.call(navset.querySelectorAll(':scope > .yui-nav > li'));
+                              var panels = Array.prototype.slice.call(navset.querySelectorAll(':scope > .yui-content > div'));
+                              var idx = lis.indexOf(li);
+                              if (!wasSelected && !li.classList.contains('selected') && idx >= 0 && panels.length === lis.length) {
+                                for (var i = 0; i < lis.length; i++) {
+                                  lis[i].classList.toggle('selected', i === idx);
+                                  panels[i].style.display = (i === idx) ? 'block' : 'none';
+                                }
+                              }
+                              var activeIdx = -1;
+                              for (var j = 0; j < lis.length; j++) {
+                                if (lis[j].classList.contains('selected')) { activeIdx = j; break; }
+                              }
+                              if (activeIdx >= 0 && panels[activeIdx]) {
+                                hydrateRevealedIframes(panels[activeIdx]);
+                              }
+                            }, 60);
+                          }
+                          return;
+                        }
+
+                        var closeAnchor = e.target && e.target.closest ? e.target.closest('a[href="###"], a[href="#_"], a[href="#"]') : null;
+                        if (closeAnchor) {
+                          var parentModal = closeAnchor.closest('#u-credit-view, #u-credit-otherwise, .modalbox, :target');
+                          if (parentModal) {
+                            var mcs = window.getComputedStyle(parentModal);
+                            if (parentModal.classList.contains('modalbox') || mcs.position === 'fixed') {
+                              e.preventDefault();
+                              closeTargetModal();
+                              return;
+                            }
+                          }
+                        }
+                      }, true);
+                    }
+
+                    installWikidotInteractionFallback();
+                    installPopupCloseResilience();
+
+                    if (!window.__scpMutationBound) {
+                      window.__scpMutationBound = true;
+                      var mutTimer = null;
+                      var mainHost = document.getElementById('main-content') || document.body;
+                      if (mainHost && typeof MutationObserver !== 'undefined') {
+                        var mo = new MutationObserver(function() {
+                          if (mutTimer) clearTimeout(mutTimer);
+                          mutTimer = setTimeout(function() {
+                            repairImages(mainHost);
+                            applyDarkDomAdaptation();
+                            patchCreditModals();
+                            patchOwindows();
+                            patchActiveTargetOverlay();
+                          }, 180);
+                        });
+                        mo.observe(document.body || mainHost, { childList: true, subtree: true });
+                      }
+                    }
 
                 // Provide clean readable baseline only when site CSS failed to load completely
                 (function repairBrokenChromeAndCss() {
@@ -541,6 +989,7 @@ object OriginalWebViewInjector {
                   for (var k = 0; k < nodes.length; k++) {
                     var el = nodes[k];
                     if (el.tagName === 'TABLE' || el.tagName === 'PRE') continue;
+                    if (el.closest('#u-credit-view, #u-credit-otherwise, .modalcontainer, .modalbox, .owindow, #odialog-container')) continue;
                     var cs = window.getComputedStyle(el);
                     if (cs.display === 'none' || cs.display === 'contents') continue;
                     var pos = cs.position;
@@ -670,44 +1119,7 @@ object OriginalWebViewInjector {
                   }
                 })();
 
-                if (window.ScpNativeBridge && window.ScpNativeBridge.onPageMeta) {
-                  var titleEl = document.querySelector('#page-title');
-                  var title = titleEl ? titleEl.textContent.trim() : document.title.replace(/\s*-\s*SCP.*$/i, '').trim();
-                  var rateEl = document.querySelector('.page-rate-widget-box .number, .rate-points .number, .creditRate .number');
-                  var rating = '';
-                  if (rateEl) {
-                    var rm = rateEl.textContent.match(/[+-]?\d+/);
-                    if (rm) rating = rm[0];
-                  }
-                  var discussBtn = document.querySelector('#discuss-button, a[href*="/forum/t-"]');
-                  var discussUrl = '';
-                  var discussCount = '';
-                  if (discussBtn) {
-                    var dh = discussBtn.getAttribute('href') || '';
-                    if (dh && dh.indexOf('/forum/t-') >= 0) {
-                      try { discussUrl = new URL(dh, window.location.href).href; } catch (_) { discussUrl = dh; }
-                    }
-                    var dm = (discussBtn.textContent || '').match(/\((\d+)\)/);
-                    if (dm) discussCount = dm[1];
-                  }
-                  window.ScpNativeBridge.onPageMeta(title || '', rating, pageAlreadyDark, discussUrl, discussCount);
-                }
-
-                if (!window.__scpScrollBound) {
-                  window.__scpScrollBound = true;
-                  var scrollTimer = null;
-                  window.addEventListener('scroll', function() {
-                    if (scrollTimer) clearTimeout(scrollTimer);
-                    scrollTimer = setTimeout(function() {
-                      var y = window.scrollY || document.documentElement.scrollTop || 0;
-                      var maxY = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-                      var ratio = Math.max(0, Math.min(1, y / maxY));
-                      if (window.ScpNativeBridge && window.ScpNativeBridge.onScrollProgress) {
-                        window.ScpNativeBridge.onScrollProgress(ratio);
-                      }
-                    }, 450);
-                  }, { passive: true });
-                }
+                bindScrollAndMeta(pageAlreadyDark);
               } catch (e) {}
             })();
         """.trimIndent()
@@ -727,6 +1139,7 @@ object OriginalWebViewInjector {
             if (folded && unfolded) {
               folded.style.display = ${if (expand) "'none'" else "'block'"};
               unfolded.style.display = ${if (expand) "'block'" else "'none'"};
+              ${if (expand) "if (window.__scpHydrateRevealedIframes) window.__scpHydrateRevealedIframes(unfolded);" else ""}
               count++;
             }
           }
@@ -805,8 +1218,9 @@ object OriginalWebViewInjector {
                     lowerSrc.indexOf('interwiki') >= 0 ||
                     lowerSrc.indexOf('credit%3abackmodule') >= 0 ||
                     lowerSrc.indexOf('credit:backmodule') >= 0 ||
-                    window.getComputedStyle(f).display === 'none' ||
-                    f.offsetHeight <= 4;
+                    lowerSrc.indexOf('iframe-resize') >= 0 ||
+                    lowerSrc.indexOf('wd-adunit') >= 0 ||
+                    lowerSrc.indexOf('nitropay') >= 0;
 
                   if (isHelperOrHidden) {
                     f.style.setProperty('display', 'none', 'important');

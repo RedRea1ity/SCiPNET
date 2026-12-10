@@ -82,7 +82,7 @@ object FavoriteImporter {
     ): Pair<String, List<ImportedFavorite>> {
         if (isSqliteHeader(bytes)) {
             val items = parseSqliteBytes(cacheDir, bytes, settings)
-            return "SQLite 数据库（叶lf 19版）" to deduplicate(items)
+            return "SQLite 数据库（叶lf）" to deduplicate(items)
         }
         if (isZipHeader(bytes)) {
             val items = parseZipBytes(cacheDir, bytes, settings)
@@ -230,14 +230,18 @@ object FavoriteImporter {
         }
         if (tables.isEmpty()) return emptyList()
 
-        // 1. Discover optional box/folder/group lookup tables (e.g. scp_like_box, like_box)
+        // 1. Discover optional box/folder/group lookup tables (e.g. scp_like_box, like_box, MB_LIKE)
         val boxMap = hashMapOf<String, String>()
         for (table in tables) {
             val lower = table.lowercase()
-            if (lower.contains("box") || lower.contains("group") || lower.contains("folder") || lower.contains("collection_dir")) {
+            if (lower == "mb_like" || lower.contains("box") || lower.contains("group") ||
+                lower.contains("folder") || lower.contains("collection_dir") ||
+                lower.contains("type") || lower.contains("category")
+            ) {
                 val cols = readTableColumns(db, table)
-                val idCol = findColumn(cols, listOf("id", "_id", "box_id", "boxid", "group_id"))
-                val nameCol = findColumn(cols, listOf("name", "box_name", "boxname", "title", "group_name", "label"))
+                if (findLinkColumn(cols) != null) continue
+                val idCol = findColumn(cols, listOf("id", "_id", "box_id", "boxid", "group_id", "type_id", "typeid"))
+                val nameCol = findColumn(cols, listOf("name", "box_name", "boxname", "title", "group_name", "type_name", "typename", "label"))
                 if (idCol != null && nameCol != null) {
                     runCatching {
                         db.rawQuery("SELECT \"$idCol\", \"$nameCol\" FROM \"$table\"", null).use { c ->
@@ -261,7 +265,10 @@ object FavoriteImporter {
 
         for (table in tables) {
             val lower = table.lowercase()
-            if (lower.contains("box") || lower.contains("detail") || lower.contains("content") || lower.contains("history")) {
+            if (lower == "mb_like" || lower == "loadimg" ||
+                lower.contains("box") || lower.contains("detail") ||
+                lower.contains("content") || lower.contains("history")
+            ) {
                 continue
             }
             val cols = readTableColumns(db, table)
@@ -291,7 +298,7 @@ object FavoriteImporter {
             val titleCol = findColumn(cols, listOf("title", "name", "scp_title", "caption", "cn_title"))
             val siteCol = findColumn(cols, listOf("site", "branch", "lang"))
             val groupCol = findColumn(cols, listOf("group_name", "groupname", "box_name", "boxname", "folder", "category"))
-            val boxIdCol = findColumn(cols, listOf("box_id", "boxid", "group_id", "groupid", "folder_id"))
+            val boxIdCol = findColumn(cols, listOf("box_id", "boxid", "group_id", "groupid", "folder_id", "type_id", "typeid"))
             val noteCol = findColumn(cols, listOf("note", "remark", "memo", "comment"))
             val ratingCol = findColumn(cols, listOf("rating", "score", "vote"))
             val timeCol = findColumn(cols, listOf("added_at", "addedat", "like_time", "create_time", "update_time", "timestamp", "time"))
@@ -334,7 +341,7 @@ object FavoriteImporter {
                         } else ""
                         val resolvedGroup = explicitGroup
                             .ifBlank { boxMap[boxIdVal].orEmpty() }
-                            .ifBlank { if (boxIdVal.isNotBlank() && boxIdVal != "0") "收藏夹 #$boxIdVal" else "叶lf导入" }
+                            .ifBlank { defaultSqliteGroupName(table, boxIdVal) }
 
                         val note = if (noteIdx >= 0 && !c.isNull(noteIdx)) c.getString(noteIdx)?.trim().orEmpty() else ""
                         val rating = if (ratingIdx >= 0 && !c.isNull(ratingIdx)) c.getString(ratingIdx)?.toIntOrNull() else null
@@ -526,6 +533,28 @@ object FavoriteImporter {
         return results
     }
 
+    private fun defaultSqliteGroupName(table: String, boxIdVal: String): String {
+        if (boxIdVal.isNotBlank() && boxIdVal != "0") return "收藏夹 #$boxIdVal"
+        val lower = table.lowercase()
+        return when {
+            lower == "series_main" -> "主系列 (叶lf)"
+            lower == "series_cn" -> "CN原创 (叶lf)"
+            lower == "series_jp" -> "日分 (叶lf)"
+            lower == "series_fr" -> "法分 (叶lf)"
+            lower == "series_de" -> "德分 (叶lf)"
+            lower.startsWith("tales_") -> "故事 (叶lf)"
+            lower.startsWith("joke_") -> "搞笑 (叶lf)"
+            else -> "叶lf导入"
+        }
+    }
+
+    private fun normalizeImportedSlug(raw: String?): String =
+        ScpHtmlParser.normalizeSlug(raw)
+            .removeSuffix(".html")
+            .removeSuffix(".htm")
+            .trim('/')
+            .ifEmpty { "main" }
+
     private fun resolveSiteAndSlug(
         rawLink: String?,
         rawSite: String?,
@@ -539,19 +568,22 @@ object FavoriteImporter {
             val prefix = input.substringBefore(':').lowercase()
             val rest = input.substringAfter(':')
             if (SiteRegistry.list().any { it.id == prefix }) {
-                val slug = ScpHtmlParser.normalizeSlug(rest)
+                val slug = normalizeImportedSlug(rest)
                 return if (!isIgnoredSlug(slug)) prefix to slug else null
             }
         }
 
         if (input.startsWith("http://", ignoreCase = true) || input.startsWith("https://", ignoreCase = true)) {
             val detected = ScpHtmlParser.detectSiteFromUrl(input, settings)
-            if (detected != null && !isIgnoredSlug(detected.second)) {
-                return detected
+            if (detected != null) {
+                val cleanedSlug = normalizeImportedSlug(detected.second)
+                if (!isIgnoredSlug(cleanedSlug)) {
+                    return detected.first to cleanedSlug
+                }
             }
             // Fallback for arbitrary mirror URLs: take last path segment
             val pathPart = input.substringAfter("://").substringAfter('/', "")
-            val slug = ScpHtmlParser.normalizeSlug(pathPart)
+            val slug = normalizeImportedSlug(pathPart)
             if (!isIgnoredSlug(slug)) {
                 val site = rawSite?.takeIf { it.isNotBlank() }?.let { SiteRegistry.normalizeSiteId(it) } ?: SiteRegistry.ZH_CN.id
                 return site to slug
@@ -559,7 +591,7 @@ object FavoriteImporter {
             return null
         }
 
-        val slug = ScpHtmlParser.normalizeSlug(input)
+        val slug = normalizeImportedSlug(input)
         if (isIgnoredSlug(slug)) return null
         val site = rawSite?.takeIf { it.isNotBlank() }?.let { SiteRegistry.normalizeSiteId(it) } ?: SiteRegistry.ZH_CN.id
         return site to slug
@@ -595,10 +627,10 @@ object FavoriteImporter {
     }
 
     private fun findLinkColumn(cols: List<String>): String? =
-        findColumn(cols, listOf("link", "url", "slug", "scp_link", "scplink", "page_url", "path", "article_key"))
+        findColumn(cols, listOf("link", "url", "slug", "scp_link", "scplink", "page_url", "path", "article_key", "file"))
 
     private fun findLikeFlagColumn(cols: List<String>): String? =
-        findColumn(cols, listOf("like", "is_like", "islike", "liked", "is_favorite", "favorite", "collected"))
+        findColumn(cols, listOf("like", "is_like", "islike", "liked", "is_favorite", "favorite", "collected", "fav", "is_fav", "isfav"))
 
     private fun JsonObject.firstString(vararg keys: String): String? {
         for (k in keys) {
